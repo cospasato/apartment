@@ -74,6 +74,7 @@ export const api = {
   createPlan:     d       => post('/subscriptions?action=plans', d),
   updatePlan:     (id,d)  => put(`/subscriptions?action=plans&id=${id}`, d),
   recordPayment:  d       => post('/subscriptions?action=payment', d),
+  getBillingOverview: () => get('/subscriptions?action=overview'),
   getSubPayments: sid     => get(`/subscriptions?store_id=${sid}`),
 
   // ── Locations ──

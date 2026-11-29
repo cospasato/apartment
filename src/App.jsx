@@ -5391,6 +5391,34 @@ function SuperBilling({ stores, plans, api, pop, setModal, fmt, fmtDate }) {
   const [showModal, setShowModal] = useState(false);
   const [pf, setPf] = useState({ store_id:"", amount:"", method:"Cash", reference:"", notes:"", plan_id:"", billing_cycle:"monthly" });
   const [busy, setBusy] = useState(false);
+  const [ov, setOv] = useState([]);
+  const [ovLoaded, setOvLoaded] = useState(false);
+  const [ovFilter, setOvFilter] = useState("all");
+  const [ovQ, setOvQ] = useState("");
+  const loadOverview = async () => {
+    try { const d = await api.getBillingOverview(); setOv(Array.isArray(d) ? d : []); setOvLoaded(true); } catch(e) { pop(e.message,"err"); setOvLoaded(true); }
+  };
+  useEffect(() => { loadOverview(); }, []);
+  const stateMeta = {
+    active:["Active","#2E7D32","#E8F5E9"], overdue:["Overdue","#C62828","#FFEBEE"],
+    trial:["On Trial","#E65100","#FFF3E0"], trial_expired:["Trial Ended","#C62828","#FFEBEE"],
+    suspended:["Suspended","#C62828","#FFEBEE"], terminated:["Terminated","#666","#EEE"],
+    no_subscription:["No Plan","#666","#F5F5F5"]
+  };
+  const ovShown = ov.filter(r => {
+    if (ovFilter === "due") { if (!(r.days_left !== null && r.days_left <= 7 && r.billing_state !== "terminated")) return false; }
+    else if (ovFilter === "problem") { if (!["overdue","trial_expired","suspended"].includes(r.billing_state)) return false; }
+    else if (ovFilter !== "all" && r.billing_state !== ovFilter) return false;
+    if (ovQ && !String(r.store_name||"").toLowerCase().includes(ovQ.toLowerCase())) return false;
+    return true;
+  });
+  const ovActive = ov.filter(r => r.billing_state === "active");
+  const mrr = ovActive.reduce((t, r) => t + (r.billing_cycle === "yearly" ? r.plan_price / 12 : r.plan_price), 0);
+  const ovTotalPaid = ov.reduce((t, r) => t + (r.total_paid || 0), 0);
+  const ovProblems = ov.filter(r => ["overdue","trial_expired","suspended"].includes(r.billing_state)).length;
+  const ovDue7 = ov.filter(r => r.days_left !== null && r.days_left >= 0 && r.days_left <= 7 && ["active","trial"].includes(r.billing_state)).length;
+  const ovAtRisk = ov.filter(r => r.amount_due > 0 && r.billing_state !== "terminated").reduce((t, r) => t + r.amount_due, 0);
+  const showHistory = (sid) => { setSelStore(sid); api.getSubPayments(sid).then(d => { setPayments(Array.isArray(d) ? d : (d && d.payments) || []); setLoaded(true); }).catch(e => pop(e.message,"err")); };
 
   const loadPayments = async () => {
     try { const d = await api.getSubPayments(selStore||""); setPayments(d||[]); setLoaded(true); } catch(e) { pop(e.message,"err"); }
@@ -5399,7 +5427,7 @@ function SuperBilling({ stores, plans, api, pop, setModal, fmt, fmtDate }) {
   const recordPay = async () => {
     if (!pf.store_id||!pf.amount) { pop("Store and amount required","err"); return; }
     setBusy(true);
-    try { await api.recordPayment({...pf,amount:Number(pf.amount)}); pop("Payment recorded"); setShowModal(false); loadPayments(); } catch(e) { pop(e.message,"err"); }
+    try { await api.recordPayment({...pf,amount:Number(pf.amount)}); pop("Payment recorded"); setShowModal(false); loadPayments(); loadOverview(); } catch(e) { pop(e.message,"err"); }
     setBusy(false);
   };
 
@@ -5409,6 +5437,67 @@ function SuperBilling({ stores, plans, api, pop, setModal, fmt, fmtDate }) {
         <h2 style={{ fontFamily:"'Playfair Display',serif", fontSize:22, margin:0 }}>Subscription Billing</h2>
         <button onClick={()=>setShowModal(true)} style={{ background:"#6B1B2A", color:"#FFF", border:"none", borderRadius:8, padding:"9px 18px", fontSize:13, fontWeight:700, cursor:"pointer", fontFamily:"inherit" }}>+ Record Payment</button>
       </div>
+      {/* Billing overview */}
+      <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fit,minmax(150px,1fr))", gap:10, marginBottom:16 }}>
+        {[["Active Subscriptions", ovActive.length, "#2E7D32"],["Monthly Recurring", fmt(Math.round(mrr)), "#6B1B2A"],["Total Collected", fmt(ovTotalPaid), "#2E7D32"],["Due in 7 Days", ovDue7, "#E65100"],["Billing Problems", ovProblems, ovProblems?"#C62828":"#666"],["Amount Outstanding", fmt(ovAtRisk), ovAtRisk?"#C62828":"#666"]].map((c,i)=>(
+          <div key={i} style={{ background:"#FFF", border:"1px solid #E8E8E8", borderRadius:12, padding:"12px 14px" }}>
+            <div style={{ fontSize:10, fontWeight:700, color:"#888", textTransform:"uppercase", letterSpacing:".05em" }}>{c[0]}</div>
+            <div style={{ fontSize:20, fontWeight:700, color:c[2], marginTop:4 }}>{c[1]}</div>
+          </div>
+        ))}
+      </div>
+      <div style={{ background:"#FFF", border:"1px solid #E8E8E8", borderRadius:12, padding:16, marginBottom:18 }}>
+        <div style={{ display:"flex", gap:8, flexWrap:"wrap", alignItems:"center", marginBottom:12 }}>
+          <h3 style={{ fontFamily:"'Playfair Display',serif", fontSize:16, margin:"0 10px 0 0" }}>Store Billing Status</h3>
+          <input value={ovQ} onChange={e=>setOvQ(e.target.value)} placeholder="Search store…" style={{ padding:"7px 10px", border:"1px solid #E8E8E8", borderRadius:8, fontSize:13 }}/>
+          <select value={ovFilter} onChange={e=>setOvFilter(e.target.value)} style={{ padding:"7px 10px", border:"1px solid #E8E8E8", borderRadius:8, fontSize:13, background:"#FFF" }}>
+            <option value="all">All stores</option>
+            <option value="problem">Needs attention</option>
+            <option value="due">Due within 7 days</option>
+            <option value="active">Active</option>
+            <option value="trial">On trial</option>
+            <option value="overdue">Overdue</option>
+            <option value="trial_expired">Trial ended</option>
+            <option value="suspended">Suspended</option>
+          </select>
+          <button onClick={loadOverview} style={{ background:"#F5F5F5", border:"1px solid #E8E8E8", borderRadius:8, padding:"7px 12px", fontSize:12, fontWeight:700, cursor:"pointer" }}>↻ Refresh</button>
+        </div>
+        <div style={{ overflowX:"auto" }}>
+          <table style={{ width:"100%", borderCollapse:"collapse", fontSize:12.5, minWidth:900 }}>
+            <thead><tr style={{ borderBottom:"2px solid #E8E8E8" }}>
+              {["Store","Billing Status","Plan / Cycle","Plan Price","Period Start","Next Billing Date","Days Left","Last Payment","Total Paid","Amount Due",""].map((h,i)=><th key={i} style={{ padding:"8px 8px", textAlign:"left", fontSize:10.5, fontWeight:700, color:"#666", textTransform:"uppercase", letterSpacing:".05em", whiteSpace:"nowrap" }}>{h}</th>)}
+            </tr></thead>
+            <tbody>
+              {ovShown.map(r => {
+                const m = stateMeta[r.billing_state] || stateMeta.no_subscription;
+                const dl = r.days_left;
+                const dlColor = dl === null ? "#999" : dl < 0 ? "#C62828" : dl <= 7 ? "#E65100" : "#2E7D32";
+                return (
+                  <tr key={r.store_id} style={{ borderBottom:"1px solid #F5F5F5", background: ["overdue","trial_expired","suspended"].includes(r.billing_state) ? "#FFF8F8" : "transparent" }}>
+                    <td style={{ padding:"9px 8px", fontWeight:700 }}>{r.store_name}</td>
+                    <td style={{ padding:"9px 8px" }}><span style={{ background:m[2], color:m[1], borderRadius:20, padding:"3px 10px", fontSize:11, fontWeight:700, whiteSpace:"nowrap" }}>{m[0]}</span></td>
+                    <td style={{ padding:"9px 8px" }}>{r.plan_name || "—"}{r.billing_cycle ? <span style={{ color:"#888" }}> · {r.billing_cycle}</span> : null}</td>
+                    <td style={{ padding:"9px 8px" }}>{r.plan_price ? fmt(r.plan_price) : "—"}</td>
+                    <td style={{ padding:"9px 8px", color:"#666" }}>{r.period_start ? fmtDate(r.period_start) : "—"}</td>
+                    <td style={{ padding:"9px 8px", fontWeight:700 }}>{r.next_billing_date ? fmtDate(r.next_billing_date) : "—"}{r.billing_state === "trial" ? <span style={{ color:"#888", fontWeight:400 }}> (trial end)</span> : null}</td>
+                    <td style={{ padding:"9px 8px", fontWeight:700, color:dlColor }}>{dl === null ? "—" : dl < 0 ? Math.abs(dl) + "d overdue" : dl + "d"}</td>
+                    <td style={{ padding:"9px 8px", color:"#666" }}>{r.last_paid_at ? <span>{fmtDate(r.last_paid_at)}<br/><span style={{ fontSize:11 }}>{fmt(r.last_amount)} · {r.last_method}</span></span> : "Never"}</td>
+                    <td style={{ padding:"9px 8px", color:"#2E7D32", fontWeight:700 }}>{fmt(r.total_paid)}<span style={{ color:"#999", fontWeight:400 }}> ({r.pay_count})</span></td>
+                    <td style={{ padding:"9px 8px", fontWeight:700, color: r.amount_due ? "#C62828" : "#999" }}>{r.amount_due ? fmt(r.amount_due) : "—"}</td>
+                    <td style={{ padding:"9px 8px", whiteSpace:"nowrap" }}>
+                      <button onClick={()=>showHistory(r.store_id)} style={{ background:"#F5F5F5", border:"1px solid #E8E8E8", borderRadius:6, padding:"4px 9px", fontSize:11, cursor:"pointer", marginRight:5 }}>History</button>
+                      <button onClick={()=>{ setPf(d=>({...d, store_id:r.store_id})); setShowModal(true); }} style={{ background:"#6B1B2A", color:"#FFF", border:"none", borderRadius:6, padding:"4px 9px", fontSize:11, cursor:"pointer" }}>+ Payment</button>
+                    </td>
+                  </tr>
+                );
+              })}
+              {ovLoaded && !ovShown.length && <tr><td colSpan={11} style={{ padding:24, textAlign:"center", color:"#AAA" }}>No stores match</td></tr>}
+              {!ovLoaded && <tr><td colSpan={11} style={{ padding:24, textAlign:"center", color:"#AAA" }}>Loading…</td></tr>}
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <h3 style={{ fontFamily:"'Playfair Display',serif", fontSize:16, margin:"0 0 10px" }}>Payment History</h3>
       <div style={{ display:"flex", gap:8, marginBottom:14, alignItems:"center" }}>
         <select value={selStore} onChange={e=>setSelStore(e.target.value)}
           style={{ padding:"8px 12px", border:"1px solid #E8E8E8", borderRadius:8, fontSize:13, background:"#FFF", minWidth:200 }}>

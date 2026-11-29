@@ -59,25 +59,29 @@ module.exports = async function handler(req, res) {
       const { store_id: sid, amount, method, reference, notes, plan_id, billing_cycle } = req.body || {};
       if (!sid || !amount) return res.status(400).json({ error: 'store_id and amount required' });
 
-      // Upsert subscription record
-      const existing = await sql`SELECT id FROM subscriptions WHERE store_id = ${sid} AND status != 'cancelled' LIMIT 1`;
+      // Upsert subscription record: extend from the later of today or the current end date
+      const cycle = billing_cycle === 'yearly' ? 'yearly' : 'monthly';
+      const addDays = cycle === 'yearly' ? 365 : 30;
+      const existing = await sql`SELECT id, current_period_end FROM subscriptions WHERE store_id = ${sid} AND status != 'cancelled' ORDER BY created_at DESC LIMIT 1`;
+      let base = new Date(); base.setHours(0,0,0,0);
+      if (existing.length && existing[0].current_period_end) {
+        const cur = new Date(String(existing[0].current_period_end).slice(0,10) + 'T00:00:00');
+        if (cur > base) base = cur;
+      }
+      const endD = new Date(base.getTime() + addDays*24*60*60*1000);
+      const end_date = endD.getFullYear() + '-' + String(endD.getMonth()+1).padStart(2,'0') + '-' + String(endD.getDate()).padStart(2,'0');
       let subId;
       if (existing.length) {
-        const end_date = billing_cycle === 'yearly'
-          ? new Date(Date.now() + 365*24*60*60*1000).toISOString().split('T')[0]
-          : new Date(Date.now() + 30*24*60*60*1000).toISOString().split('T')[0];
         await sql`
-          UPDATE subscriptions SET status = 'active', current_period_end = ${end_date}
+          UPDATE subscriptions SET status = 'active', billing_cycle = ${cycle}, amount = ${amount},
+            plan_id = COALESCE(${plan_id || null}, plan_id), current_period_end = ${end_date}
           WHERE id = ${existing[0].id}
         `;
         subId = existing[0].id;
       } else {
-        const end_date = billing_cycle === 'yearly'
-          ? new Date(Date.now() + 365*24*60*60*1000).toISOString().split('T')[0]
-          : new Date(Date.now() + 30*24*60*60*1000).toISOString().split('T')[0];
         const newSub = await sql`
           INSERT INTO subscriptions (store_id, plan_id, billing_cycle, amount, status, current_period_end)
-          VALUES (${sid}, ${plan_id}, ${billing_cycle || 'monthly'}, ${amount}, 'active', ${end_date})
+          VALUES (${sid}, ${plan_id}, ${cycle}, ${amount}, 'active', ${end_date})
           RETURNING id
         `;
         subId = newSub[0].id;
@@ -98,6 +102,69 @@ module.exports = async function handler(req, res) {
       }
 
       return res.status(201).json(payment[0]);
+    }
+
+    // ── SUPER ADMIN: Billing overview for every store ──
+    if (req.method === 'GET' && action === 'overview') {
+      const token = verifyToken(req);
+      if (!token || token.type !== 'super') return res.status(401).json({ error: 'Super admin required' });
+      const rows = await sql`
+        SELECT s.id AS store_id, s.name AS store_name, s.status, s.trial_ends, s.created_at,
+               s.plan_id AS store_plan_id, sp.name AS store_plan_name,
+               sub.id AS sub_id, sub.status AS sub_status, sub.billing_cycle, sub.amount AS sub_amount,
+               sub.current_period_start, sub.current_period_end, sub.plan_id AS sub_plan_id,
+               pl.name AS plan_name, pl.price_monthly, pl.price_yearly,
+               COALESCE(pay.total_paid, 0)::bigint AS total_paid,
+               COALESCE(pay.pay_count, 0)::int AS pay_count,
+               pay.last_paid_at, pay.last_amount, pay.last_method, pay.last_reference
+        FROM stores s
+        LEFT JOIN subscription_plans sp ON sp.id = s.plan_id
+        LEFT JOIN LATERAL (
+          SELECT * FROM subscriptions x WHERE x.store_id = s.id AND x.status != 'cancelled'
+          ORDER BY x.created_at DESC LIMIT 1
+        ) sub ON true
+        LEFT JOIN subscription_plans pl ON pl.id = COALESCE(sub.plan_id, s.plan_id)
+        LEFT JOIN LATERAL (
+          SELECT SUM(p.amount) AS total_paid, COUNT(*) AS pay_count,
+                 (ARRAY_AGG(p.paid_at ORDER BY p.paid_at DESC))[1] AS last_paid_at,
+                 (ARRAY_AGG(p.amount ORDER BY p.paid_at DESC))[1] AS last_amount,
+                 (ARRAY_AGG(p.method ORDER BY p.paid_at DESC))[1] AS last_method,
+                 (ARRAY_AGG(p.reference ORDER BY p.paid_at DESC))[1] AS last_reference
+          FROM subscription_payments p WHERE p.store_id = s.id
+        ) pay ON true
+        ORDER BY s.created_at DESC
+      `;
+      const today = new Date(); today.setHours(0,0,0,0);
+      const day = d => (d ? new Date(String(d).slice(0,10) + 'T00:00:00') : null);
+      const out = rows.map(r => {
+        const cycle = r.billing_cycle || 'monthly';
+        const price = cycle === 'yearly'
+          ? Number(r.price_yearly || (Number(r.price_monthly || 0) * 12))
+          : Number(r.price_monthly || 0);
+        const pe = day(r.current_period_end), te = day(r.trial_ends);
+        let state, nextDate = null;
+        if (r.status === 'terminated') state = 'terminated';
+        else if (r.sub_id && pe) { nextDate = pe; state = pe < today ? 'overdue' : 'active'; }
+        else if (r.status === 'trial') { nextDate = te; state = te && te < today ? 'trial_expired' : 'trial'; }
+        else state = r.status === 'suspended' ? 'suspended' : 'no_subscription';
+        const daysLeft = nextDate ? Math.round((nextDate - today) / 86400000) : null;
+        const iso = d => (d ? d.toISOString().slice(0,10) : null);
+        return {
+          store_id: r.store_id, store_name: r.store_name, store_status: r.status,
+          billing_state: state, plan_name: r.plan_name || r.store_plan_name || null,
+          billing_cycle: r.sub_id ? cycle : null, plan_price: price,
+          sub_status: r.sub_status || null,
+          period_start: r.current_period_start ? String(r.current_period_start).slice(0,10) : null,
+          next_billing_date: nextDate ? String(nextDate.getFullYear()) + '-' + String(nextDate.getMonth()+1).padStart(2,'0') + '-' + String(nextDate.getDate()).padStart(2,'0') : null,
+          days_left: daysLeft, trial_ends: r.trial_ends ? String(r.trial_ends).slice(0,10) : null,
+          amount_due: (state === 'overdue' || state === 'trial_expired' || state === 'suspended' || (daysLeft !== null && daysLeft <= 7)) ? price : 0,
+          total_paid: Number(r.total_paid), pay_count: r.pay_count,
+          last_paid_at: r.last_paid_at, last_amount: r.last_amount != null ? Number(r.last_amount) : null,
+          last_method: r.last_method, last_reference: r.last_reference,
+          joined: r.created_at
+        };
+      });
+      return res.status(200).json(out);
     }
 
     // ── SUPER ADMIN or OWNER: Get payments for a store ──
