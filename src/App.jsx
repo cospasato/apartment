@@ -140,6 +140,10 @@ const sB = s => ({ available: OKB, occupied: MF, maintenance: WAB, confirmed: IN
 /* local calendar day (YYYY-MM-DD) of a timestamp — used to date payments by when they were received */
 const dayOf = iso => { const d = new Date(iso); return isNaN(d) ? "" : d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0"); };
 
+/* Default mockup picture shown on public pages when a room has no photo */
+const ROOM_MOCKUP = "data:image/svg+xml;utf8," + encodeURIComponent("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 800 600'><defs><linearGradient id='w' x1='0' y1='0' x2='0' y2='1'><stop offset='0' stop-color='#F3E9E4'/><stop offset='1' stop-color='#E6D6CD'/></linearGradient><linearGradient id='f' x1='0' y1='0' x2='0' y2='1'><stop offset='0' stop-color='#B58B6B'/><stop offset='1' stop-color='#8F6A4E'/></linearGradient></defs><rect width='800' height='600' fill='url(#w)'/><rect y='430' width='800' height='170' fill='url(#f)'/><rect x='290' y='70' width='220' height='170' rx='6' fill='#CFE6F2' stroke='#fff' stroke-width='10'/><line x1='400' y1='70' x2='400' y2='240' stroke='#fff' stroke-width='8'/><line x1='290' y1='155' x2='510' y2='155' stroke='#fff' stroke-width='8'/><rect x='200' y='250' width='400' height='120' rx='14' fill='#6B1B2A'/><rect x='180' y='330' width='440' height='130' rx='16' fill='#F8F4F1'/><rect x='180' y='395' width='440' height='65' rx='12' fill='#8C2A3C'/><rect x='225' y='300' width='150' height='55' rx='18' fill='#fff'/><rect x='425' y='300' width='150' height='55' rx='18' fill='#fff'/><rect x='95' y='360' width='60' height='100' rx='6' fill='#7A5640'/><rect x='645' y='360' width='60' height='100' rx='6' fill='#7A5640'/><rect x='115' y='310' width='20' height='50' fill='#C9A84C'/><ellipse cx='125' cy='305' rx='32' ry='20' fill='#F6E7B4'/><rect x='665' y='310' width='20' height='50' fill='#C9A84C'/><ellipse cx='675' cy='305' rx='32' ry='20' fill='#F6E7B4'/><text x='400' y='540' text-anchor='middle' font-family='Georgia,serif' font-size='30' fill='#fff' fill-opacity='.9'>Room photo coming soon</text></svg>");
+const withMock = ph => (ph && ph.length ? ph : [ROOM_MOCKUP]);
+
 /* map DB snake_case → app camelCase */
 const mapBook = b => b ? ({
   id: b.id, roomId: b.room_id, locId: b.location_id, storeId: b.store_id,
@@ -4481,7 +4485,7 @@ function NewBookModal({ rooms, locs, user, onClose, onSave, payMethods, bookedDa
 function RoomDetailContent({ dr, loc, isYT, ytId, isIG, avail, dateTakenForThisRoom, bD, onSelect, onChangeDates }) {
   const [photoIdx, setPhotoIdx] = useState(0);
   const [showVideo, setShowVideo] = useState(false);
-  const photos = dr.photos || [];
+  const photos = withMock(dr.photos);
 
   return (
     <div>
@@ -4726,7 +4730,7 @@ function CustomerBookingsTab({ customer, custBooks, custLoading, onCancel, onRef
   /* ── Single booking card — fully mobile-first ── */
   const BookingCard = ({ b }) => {
     const bal    = Number(b.total_amount) - Number(b.paid_amount);
-    const photos = b.room_photos || [];
+    const photos = withMock(b.room_photos);
     const canCancel = ["pending","confirmed"].includes(b.status);
 
     return (
@@ -8211,7 +8215,7 @@ function SuperStoreDetail({ store: initialStore, plans, api, pop, onClose, onRef
 function MktRoomCard({ rm, onClick }) {
   const M2="#6B1B2A",G22="#E8E8E8",G62="#666",G82="#333",WH2="#FFF",G12="#F5F5F5";
   const GOLD2="#C9A84C",OK2="#2E7D32",BK2="#111";
-  const photo = (rm.photos&&rm.photos.length) ? rm.photos[0] : null;
+  const photo = (rm.photos&&rm.photos.length) ? rm.photos[0] : ROOM_MOCKUP;
   const price = Number(rm.price||0);
   return (
     <div onClick={onClick}
@@ -8446,7 +8450,7 @@ function StoreWebsite({ store, rooms, locs, payMethods, onBook, onContact, pop }
           <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fill,minmax(300px,1fr))", gap:24 }}>
             {displayRooms.map(rm => {
               const loc = locs.find(l=>l.id===rm.locId);
-              const photo = rm.photos&&rm.photos[0];
+              const photo = (rm.photos&&rm.photos[0]) || ROOM_MOCKUP;
               const isAvail = rm.status==="available";
               return (
                 <div key={rm.id} style={{ background:WH, borderRadius:16, overflow:"hidden", boxShadow:"0 2px 20px rgba(0,0,0,.08)", transition:"transform .2s,box-shadow .2s" }}
@@ -8655,8 +8659,8 @@ function SuperFeaturedRooms({ api, pop }) {
 
   const RoomRow = ({rm}) => (
     <div style={{ display:"flex", alignItems:"center", gap:12, background:WH2, borderRadius:10, padding:"12px 14px", border:"1px solid "+(rm.is_featured?GOLD2:G22), marginBottom:8 }}>
-      {rm.photos&&rm.photos[0]
-        ? <img src={rm.photos[0]} alt={rm.name} style={{ width:56, height:56, borderRadius:8, objectFit:"cover", flexShrink:0 }} onError={e=>{e.target.style.display="none";}}/>
+      {true
+        ? <img src={(rm.photos&&rm.photos[0]) || ROOM_MOCKUP} alt={rm.name} style={{ width:56, height:56, borderRadius:8, objectFit:"cover", flexShrink:0 }} onError={e=>{e.target.style.display="none";}}/>
         : <div style={{ width:56, height:56, borderRadius:8, background:G12, display:"flex", alignItems:"center", justifyContent:"center", fontSize:22, flexShrink:0 }}>🛏️</div>
       }
       <div style={{ flex:1, minWidth:0 }}>
@@ -8723,7 +8727,7 @@ function MktRoomPreview({ rm, onClose, onBook }) {
   const M2="#6B1B2A",G22="#E8E8E8",G62="#666",G82="#333",WH2="#FFF",G12="#F5F5F5";
   const GOLD2="#C9A84C",OK2="#2E7D32",BK2="#111",WA2="#B76E00",WAB2="#FFF3E0";
   const [photoIdx, setPhotoIdx] = useState(0);
-  const photos = rm.photos||[];
+  const photos = withMock(rm.photos);
 
   // Close on backdrop click
   const onBackdrop = e => { if(e.target===e.currentTarget) onClose(); };
