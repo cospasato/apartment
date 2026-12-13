@@ -5395,7 +5395,7 @@ function SuperStores({ stores, plans, onRefresh, api, pop, setModal, fmtDate, fm
               <tr key={i} style={{ borderBottom:"1px solid #F5F5F5" }}>
                 <td style={{ padding:"9px 10px", cursor:"pointer" }} onClick={()=>setDetailStore(s)}>
                   <div style={{ fontWeight:700, color:"#1565C0", textDecoration:"underline dotted" }}>{s.name}</div>
-                  <div style={{ fontSize:11, color:"#AAA" }}>/{s.slug} · {s.id}</div>
+                  <div style={{ fontSize:11, color:"#AAA" }}>{s.id} · <a href={"https://"+s.slug+".bnbmis.com"} target="_blank" rel="noopener noreferrer" onClick={e=>e.stopPropagation()} style={{ color:"#6B1B2A", fontWeight:700, textDecoration:"none" }}>🌐 {s.slug}.bnbmis.com</a></div>
                 </td>
                 <td style={{ padding:"9px 10px" }}><div style={{ fontSize:12 }}>{s.owner_name}</div><div style={{ fontSize:11, color:"#AAA" }}>{s.owner_email}</div></td>
                 <td style={{ padding:"9px 10px", fontSize:12 }}>{s.city||"—"}</td>
@@ -8075,6 +8075,7 @@ function PayNowSection({ storeId, store, owner, plans, platSettings, pop }) {
 function SuperStoreDetail({ store: initialStore, plans, api, pop, onClose, onRefresh }) {
   const [store, setStore]   = useState(initialStore);
   const [saving, setSaving] = useState(false);
+  const [tab, setTab]       = useState("details");
   const [form, setForm]     = useState({
     name:        initialStore.name        || "",
     description: initialStore.description || "",
@@ -8086,6 +8087,8 @@ function SuperStoreDetail({ store: initialStore, plans, api, pop, onClose, onRef
     slug:        initialStore.slug        || "",
     status:      initialStore.status      || "trial",
     plan_id:     initialStore.plan_id     || "",
+    trial_ends:  initialStore.trial_ends ? String(initialStore.trial_ends).slice(0,10) : "",
+    notes:       initialStore.notes       || "",
   });
 
   const M2="#6B1B2A",G22="#E8E8E8",G62="#666",G82="#333",WH2="#FFF",G12="#F5F5F5";
@@ -8104,8 +8107,9 @@ function SuperStoreDetail({ store: initialStore, plans, api, pop, onClose, onRef
   const save = async () => {
     setSaving(true);
     try {
-      await api.updateStore(store.id, form);
-      setStore(s=>({...s,...form}));
+      const upd = await api.updateStore(store.id, { ...form, plan_id: form.plan_id || undefined, trial_ends: form.trial_ends || undefined });
+      setStore(s=>({...s,...form, slug: (upd && upd.slug) || form.slug}));
+      if (upd && upd.slug) setForm(f=>({...f, slug: upd.slug}));
       pop("Store updated successfully");
       onRefresh();
     } catch(e) { pop(e.message,"err"); }
@@ -8136,7 +8140,7 @@ function SuperStoreDetail({ store: initialStore, plans, api, pop, onClose, onRef
         <div style={{ background:M2, color:WH2, padding:"18px 22px", display:"flex", justifyContent:"space-between", alignItems:"flex-start", flexShrink:0 }}>
           <div>
             <div style={{ fontFamily:"'Playfair Display',serif", fontSize:18, fontWeight:700 }}>{store.name}</div>
-            <div style={{ fontSize:12, opacity:.7, marginTop:2 }}>{store.id} · /{store.slug}</div>
+            <div style={{ fontSize:12, opacity:.85, marginTop:2 }}>{store.id} · <a href={"https://"+store.slug+".bnbmis.com"} target="_blank" rel="noopener noreferrer" style={{ color:"#FFF", fontWeight:700 }}>🌐 {store.slug}.bnbmis.com</a></div>
           </div>
           <button onClick={onClose} style={{ background:"rgba(255,255,255,.15)", border:"none", color:WH2, borderRadius:7, padding:"6px 12px", fontSize:18, cursor:"pointer", lineHeight:1 }}>×</button>
         </div>
@@ -8153,6 +8157,23 @@ function SuperStoreDetail({ store: initialStore, plans, api, pop, onClose, onRef
             </div>
           </div>
 
+          {/* Store website link */}
+          <div style={{ background:"#F3EEF0", border:"1px solid #E8D5DA", borderRadius:10, padding:"10px 14px", marginBottom:14, display:"flex", alignItems:"center", gap:8, flexWrap:"wrap" }}>
+            <div style={{ flex:1, minWidth:150 }}>
+              <div style={{ fontSize:10, fontWeight:700, color:G62, textTransform:"uppercase", letterSpacing:".06em" }}>Store website</div>
+              <div style={{ fontSize:13, fontWeight:700, color:M2, wordBreak:"break-all" }}>{store.slug}.bnbmis.com</div>
+            </div>
+            <a href={"https://"+store.slug+".bnbmis.com"} target="_blank" rel="noopener noreferrer" style={{ background:M2, color:WH2, borderRadius:7, padding:"6px 12px", fontSize:12, fontWeight:700, textDecoration:"none" }}>Open site ↗</a>
+            <button onClick={()=>{ try { navigator.clipboard.writeText("https://"+store.slug+".bnbmis.com"); pop("Link copied"); } catch(e) { pop("Copy not supported","err"); } }} style={{ background:WH2, color:M2, border:"1px solid "+M2, borderRadius:7, padding:"6px 12px", fontSize:12, fontWeight:700, cursor:"pointer", fontFamily:"inherit" }}>Copy link</button>
+          </div>
+          {/* Management tabs */}
+          <div style={{ display:"flex", gap:4, marginBottom:16, flexWrap:"wrap" }}>
+            {[["details","📝 Details"],["locations","📍 Locations"],["rooms","🛏️ Rooms"],["staff","👥 Staff"],["account","🔧 Account"]].map(function(t) {
+              return <button key={t[0]} onClick={()=>setTab(t[0])} style={{ padding:"7px 12px", borderRadius:8, border:"1px solid "+(tab===t[0]?M2:G22), background:tab===t[0]?M2:WH2, color:tab===t[0]?WH2:G82, fontSize:12, fontWeight:700, cursor:"pointer", fontFamily:"inherit" }}>{t[1]}</button>;
+            })}
+          </div>
+          {tab !== "details" && <SuperStoreTools store={store} tab={tab} api={api} pop={pop} plans={plans} onStoreChange={function(ch){ setStore(function(s){ return { ...s, ...ch }; }); if (ch.status) setForm(function(f){ return { ...f, status: ch.status, trial_ends: ch.trial_ends ? String(ch.trial_ends).slice(0,10) : f.trial_ends }; }); }} onRefresh={onRefresh}/>}
+          {tab === "details" && (<div>
           {/* Owner info (read-only) */}
           <div style={{ background:G12, borderRadius:10, padding:"12px 16px", marginBottom:20 }}>
             <div style={{ fontSize:11, fontWeight:700, color:G62, textTransform:"uppercase", letterSpacing:".06em", marginBottom:8 }}>Owner</div>
@@ -8197,17 +8218,184 @@ function SuperStoreDetail({ store: initialStore, plans, api, pop, onClose, onRef
               {plans.map(p=><option key={p.id} value={p.id}>{p.name} — TZS {Number(p.price_monthly||0).toLocaleString()}/mo</option>)}
             </select>
           </div>
+          {inp("Free Trial Ends","trial_ends","date","")}
+          <div style={{ marginBottom:14 }}>
+            <label style={{ display:"block", fontSize:11, fontWeight:700, color:G82, marginBottom:4, textTransform:"uppercase", letterSpacing:".05em" }}>Internal Notes (only you see this)</label>
+            <textarea value={form.notes||""} onChange={e=>setForm(f=>({...f,notes:e.target.value}))} rows={3}
+              style={{ width:"100%", padding:"9px 12px", border:`1px solid ${G22}`, borderRadius:8, fontSize:14, fontFamily:"inherit", resize:"vertical", boxSizing:"border-box" }}/>
+          </div>
+          </div>)}
         </div>
 
         {/* Footer */}
         <div style={{ padding:"14px 22px", borderTop:`1px solid ${G22}`, display:"flex", gap:10, flexShrink:0, background:WH2 }}>
           <button onClick={onClose} style={{ flex:1, padding:"11px", borderRadius:8, border:`1px solid ${G22}`, background:"transparent", color:G62, fontWeight:700, cursor:"pointer", fontFamily:"inherit" }}>Cancel</button>
-          <button onClick={save} disabled={saving} style={{ flex:2, padding:"11px", borderRadius:8, border:"none", background:saving?"#aaa":M2, color:WH2, fontWeight:700, cursor:"pointer", fontFamily:"inherit", fontSize:14 }}>
+          {tab === "details" && <button onClick={save} disabled={saving} style={{ flex:2, padding:"11px", borderRadius:8, border:"none", background:saving?"#aaa":M2, color:WH2, fontWeight:700, cursor:"pointer", fontFamily:"inherit", fontSize:14 }}>
             {saving?"Saving…":"✓ Save Changes"}
-          </button>
+          </button>}
         </div>
       </div>
     </>
+  );
+}
+
+/* ─── SUPER ADMIN: manage a store's locations / rooms / staff / account ─── */
+function SuperStoreTools({ store, tab, api, pop, plans, onStoreChange, onRefresh }) {
+  const M2="#6B1B2A",G22="#E8E8E8",G62="#666",G82="#333",WH2="#FFF",G12="#F5F5F5",OK2="#2E7D32",ER2="#C62828";
+  const [locs, setLocs]   = useState([]);
+  const [rooms, setRooms] = useState([]);
+  const [staff, setStaff] = useState([]);
+  const [busy, setBusy]   = useState(false);
+  const [lf, setLf] = useState({ name:"", city:"", address:"" });
+  const [rf, setRf] = useState({ name:"", location_id:"", type:"Standard", price:"", beds:1, guests:2 });
+  const [sf, setSf] = useState({ name:"", email:"", pin:"", role:"Receptionist", location_id:"" });
+  const [edit, setEdit] = useState({});
+  const [newPw, setNewPw] = useState("");
+  const [days, setDays] = useState("");
+
+  const inpS = { padding:"8px 10px", border:"1px solid "+G22, borderRadius:8, fontSize:13, fontFamily:"inherit", boxSizing:"border-box", minWidth:0 };
+  const btn = (bg, col) => ({ background:bg, color:col, border:"none", borderRadius:6, padding:"6px 10px", fontSize:11, fontWeight:700, cursor:"pointer", fontFamily:"inherit" });
+  const card = { border:"1px solid "+G22, borderRadius:10, padding:"10px 12px", marginBottom:8, background:WH2 };
+  const head = t => <div style={{ fontFamily:"'Playfair Display',serif", fontSize:14, fontWeight:700, margin:"4px 0 12px", borderLeft:"4px solid "+M2, paddingLeft:10 }}>{t}</div>;
+
+  const loadLocs  = () => api.getLocations(store.id).then(d => setLocs(Array.isArray(d) ? d : [])).catch(e => pop(e.message,"err"));
+  const loadRooms = () => api.getRooms(store.id).then(d => setRooms(Array.isArray(d) ? d : [])).catch(e => pop(e.message,"err"));
+  const loadStaff = () => api.getStaff(store.id).then(d => setStaff(Array.isArray(d) ? d : [])).catch(e => pop(e.message,"err"));
+  useEffect(() => { loadLocs(); }, [store.id]);
+  useEffect(() => { if (tab === "rooms") loadRooms(); if (tab === "staff") loadStaff(); }, [tab, store.id]);
+
+  const run = async (fn, okMsg) => {
+    setBusy(true);
+    try { await fn(); if (okMsg) pop(okMsg); } catch (e) { pop(e.message || "Failed", "err"); }
+    setBusy(false);
+  };
+  const setE = (id, k, v) => setEdit(p => ({ ...p, [id]: { ...(p[id] || {}), [k]: v } }));
+  const val = (id, k, orig) => (edit[id] && edit[id][k] !== undefined) ? edit[id][k] : orig;
+
+  if (tab === "locations") return (
+    <div>
+      {head("Locations (" + locs.length + ")")}
+      {locs.map(l => (
+        <div key={l.id} style={card}>
+          <div style={{ display:"flex", gap:6, flexWrap:"wrap", marginBottom:6 }}>
+            <input style={{ ...inpS, flex:"1 1 120px" }} value={val(l.id,"name",l.name)} onChange={e=>setE(l.id,"name",e.target.value)}/>
+            <input style={{ ...inpS, flex:"1 1 100px" }} value={val(l.id,"city",l.city)} onChange={e=>setE(l.id,"city",e.target.value)}/>
+            <input style={{ ...inpS, flex:"2 1 160px" }} placeholder="Address" value={val(l.id,"address",l.address||"")} onChange={e=>setE(l.id,"address",e.target.value)}/>
+          </div>
+          <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", gap:6, flexWrap:"wrap" }}>
+            <span style={{ fontSize:11, color:G62 }}>{l.room_count} rooms · {l.booking_count} bookings</span>
+            <span>
+              <button disabled={busy || !edit[l.id]} style={btn(OK2,WH2)} onClick={()=>run(async()=>{ await api.updateLocation(l.id, edit[l.id]); setEdit(p=>({...p,[l.id]:undefined})); await loadLocs(); }, "Location saved")}>Save</button>{" "}
+              <button disabled={busy} style={btn("#FFEBEE",ER2)} onClick={()=>{ if (window.confirm("Remove location " + l.name + "? It will be hidden from the store.")) run(async()=>{ await api.deleteLocation(l.id); await loadLocs(); }, "Location removed"); }}>Remove</button>
+            </span>
+          </div>
+        </div>
+      ))}
+      {!locs.length && <div style={{ color:"#999", fontSize:13, marginBottom:10 }}>No locations yet.</div>}
+      {head("Add location")}
+      <div style={{ display:"flex", gap:6, flexWrap:"wrap" }}>
+        <input style={{ ...inpS, flex:"1 1 120px" }} placeholder="Name *" value={lf.name} onChange={e=>setLf({...lf,name:e.target.value})}/>
+        <input style={{ ...inpS, flex:"1 1 100px" }} placeholder="City *" value={lf.city} onChange={e=>setLf({...lf,city:e.target.value})}/>
+        <input style={{ ...inpS, flex:"2 1 160px" }} placeholder="Address" value={lf.address} onChange={e=>setLf({...lf,address:e.target.value})}/>
+        <button disabled={busy || !lf.name || !lf.city} style={btn(M2,WH2)} onClick={()=>run(async()=>{ await api.createLocation({ store_id:store.id, name:lf.name, city:lf.city, address:lf.address }); setLf({name:"",city:"",address:""}); await loadLocs(); }, "Location added")}>+ Add</button>
+      </div>
+    </div>
+  );
+
+  if (tab === "rooms") return (
+    <div>
+      {head("Rooms (" + rooms.length + ")")}
+      {rooms.map(r => {
+        const lc = locs.find(x => x.id === r.location_id);
+        return (
+          <div key={r.id} style={card}>
+            <div style={{ display:"flex", gap:6, flexWrap:"wrap", marginBottom:6 }}>
+              <input style={{ ...inpS, flex:"2 1 130px" }} value={val(r.id,"name",r.name)} onChange={e=>setE(r.id,"name",e.target.value)}/>
+              <input style={{ ...inpS, flex:"1 1 90px" }} type="number" value={val(r.id,"price_per_night",r.price_per_night)} onChange={e=>setE(r.id,"price_per_night",e.target.value)}/>
+              <select style={{ ...inpS, flex:"1 1 100px" }} value={val(r.id,"status",r.status)} onChange={e=>setE(r.id,"status",e.target.value)}>
+                <option value="available">Available</option><option value="occupied">Occupied</option><option value="maintenance">Maintenance</option>
+              </select>
+            </div>
+            <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", gap:6, flexWrap:"wrap" }}>
+              <span style={{ fontSize:11, color:G62 }}>{lc ? lc.name : "—"} · {r.type}{r.is_featured ? " · ⭐ featured" : ""}</span>
+              <span>
+                <button disabled={busy || !edit[r.id]} style={btn(OK2,WH2)} onClick={()=>run(async()=>{ const d = { ...edit[r.id] }; if (d.price_per_night !== undefined) d.price_per_night = Number(d.price_per_night); await api.updateRoom(r.id, d); setEdit(p=>({...p,[r.id]:undefined})); await loadRooms(); }, "Room saved")}>Save</button>{" "}
+                <button disabled={busy} style={btn("#FFF8E1","#B76E00")} onClick={()=>run(async()=>{ await api.toggleFeaturedRoom(r.id); await loadRooms(); }, "Featured updated")}>{r.is_featured ? "Unfeature" : "⭐ Feature"}</button>{" "}
+                <button disabled={busy} style={btn("#FFEBEE",ER2)} onClick={()=>{ if (window.confirm("Delete room " + r.name + "?")) run(async()=>{ await api.deleteRoom(r.id); await loadRooms(); }, "Room deleted"); }}>Delete</button>
+              </span>
+            </div>
+          </div>
+        );
+      })}
+      {!rooms.length && <div style={{ color:"#999", fontSize:13, marginBottom:10 }}>No rooms yet.</div>}
+      {head("Add room")}
+      <div style={{ display:"flex", gap:6, flexWrap:"wrap" }}>
+        <input style={{ ...inpS, flex:"2 1 130px" }} placeholder="Room name *" value={rf.name} onChange={e=>setRf({...rf,name:e.target.value})}/>
+        <select style={{ ...inpS, flex:"1 1 120px" }} value={rf.location_id} onChange={e=>setRf({...rf,location_id:e.target.value})}>
+          <option value="">Location *</option>{locs.map(l => <option key={l.id} value={l.id}>{l.name}</option>)}
+        </select>
+        <input style={{ ...inpS, flex:"1 1 90px" }} type="number" placeholder="Price/night *" value={rf.price} onChange={e=>setRf({...rf,price:e.target.value})}/>
+        <button disabled={busy || !rf.name || !rf.location_id || !rf.price} style={btn(M2,WH2)} onClick={()=>run(async()=>{ await api.createRoom({ store_id:store.id, location_id:rf.location_id, name:rf.name, type:rf.type, beds:Number(rf.beds), max_guests:Number(rf.guests), price_per_night:Number(rf.price), status:"available", amenities:[], photos:[], video_url:"" }); setRf({ name:"", location_id:rf.location_id, type:"Standard", price:"", beds:1, guests:2 }); await loadRooms(); }, "Room added")}>+ Add</button>
+      </div>
+    </div>
+  );
+
+  if (tab === "staff") return (
+    <div>
+      {head("Staff (" + staff.length + ")")}
+      {staff.map(s => (
+        <div key={s.id} style={{ ...card, opacity: s.active === false ? 0.6 : 1 }}>
+          <div style={{ display:"flex", justifyContent:"space-between", gap:8, flexWrap:"wrap", marginBottom:6 }}>
+            <div><strong style={{ fontSize:14 }}>{s.name}</strong><div style={{ fontSize:11, color:G62 }}>{s.email} · {s.role}{s.active === false ? " · INACTIVE" : ""}</div></div>
+            <div style={{ display:"flex", gap:5, flexWrap:"wrap", alignItems:"flex-start" }}>
+              <input style={{ ...inpS, width:80 }} placeholder="New PIN" value={val(s.id,"pin","")} onChange={e=>setE(s.id,"pin",e.target.value)}/>
+              <button disabled={busy || !val(s.id,"pin","")} style={btn(OK2,WH2)} onClick={()=>run(async()=>{ await api.updateStaff(s.id, { pin: edit[s.id].pin }); setE(s.id,"pin",""); }, "PIN reset")}>Set PIN</button>
+              <button disabled={busy} style={btn("#FFF3E0","#B76E00")} onClick={()=>run(async()=>{ await api.updateStaff(s.id, { active: s.active === false }); await loadStaff(); }, s.active === false ? "Staff activated" : "Staff deactivated")}>{s.active === false ? "Activate" : "Deactivate"}</button>
+              <button disabled={busy} style={btn("#FFEBEE",ER2)} onClick={()=>{ if (window.confirm("Delete " + s.name + "?")) run(async()=>{ await api.deleteStaff(s.id); await loadStaff(); }, "Staff deleted"); }}>Delete</button>
+            </div>
+          </div>
+        </div>
+      ))}
+      {!staff.length && <div style={{ color:"#999", fontSize:13, marginBottom:10 }}>No staff yet.</div>}
+      {head("Add staff")}
+      <div style={{ display:"flex", gap:6, flexWrap:"wrap" }}>
+        <input style={{ ...inpS, flex:"1 1 110px" }} placeholder="Name *" value={sf.name} onChange={e=>setSf({...sf,name:e.target.value})}/>
+        <input style={{ ...inpS, flex:"2 1 150px" }} placeholder="Email *" value={sf.email} onChange={e=>setSf({...sf,email:e.target.value})}/>
+        <input style={{ ...inpS, flex:"1 1 70px" }} placeholder="PIN *" value={sf.pin} onChange={e=>setSf({...sf,pin:e.target.value})}/>
+        <select style={{ ...inpS, flex:"1 1 110px" }} value={sf.role} onChange={e=>setSf({...sf,role:e.target.value})}>
+          {["Admin","Manager","Accountant","Receptionist"].map(r => <option key={r}>{r}</option>)}
+        </select>
+        <select style={{ ...inpS, flex:"1 1 110px" }} value={sf.location_id} onChange={e=>setSf({...sf,location_id:e.target.value})}>
+          <option value="">All locations</option>{locs.map(l => <option key={l.id} value={l.id}>{l.name}</option>)}
+        </select>
+        <button disabled={busy || !sf.name || !sf.email || !sf.pin} style={btn(M2,WH2)} onClick={()=>run(async()=>{ await api.createStaff({ store_id:store.id, name:sf.name, email:sf.email, pin:sf.pin, role:sf.role, location_id:sf.location_id || null }); setSf({ name:"", email:"", pin:"", role:"Receptionist", location_id:"" }); await loadStaff(); }, "Staff added")}>+ Add</button>
+      </div>
+    </div>
+  );
+
+  /* account tab */
+  const grant = n => run(async () => {
+    const r = await api.extendStorePeriod(store.id, n);
+    onStoreChange({ status:r.status, trial_ends:r.trial_ends });
+    onRefresh();
+  }, n + " day" + (n === 1 ? "" : "s") + " added");
+  return (
+    <div>
+      {head("Free days / extension")}
+      <div style={{ fontSize:12, color:G62, marginBottom:8 }}>Adds days to the subscription (active stores) or the free trial. A store suspended only because its trial ended returns to trial.</div>
+      <div style={{ display:"flex", gap:6, flexWrap:"wrap", marginBottom:6 }}>
+        {[7,14,30,90].map(n => <button key={n} disabled={busy} style={btn(G12,G82)} onClick={()=>grant(n)}>+{n} days</button>)}
+        <input style={{ ...inpS, width:90 }} type="number" placeholder="Custom" value={days} onChange={e=>setDays(e.target.value)}/>
+        <button disabled={busy || !Number(days)} style={btn(M2,WH2)} onClick={()=>{ grant(Number(days)); setDays(""); }}>Apply</button>
+      </div>
+      <div style={{ fontSize:12, color:G82, marginBottom:18 }}>Trial ends: <strong>{store.trial_ends ? String(store.trial_ends).slice(0,10) : "—"}</strong> · Status: <strong>{store.status}</strong></div>
+      {head("Owner account")}
+      <div style={{ fontSize:12, color:G62, marginBottom:8 }}>{store.owner_name || "—"} · {store.owner_email || "—"}</div>
+      <div style={{ display:"flex", gap:6, flexWrap:"wrap" }}>
+        <input style={{ ...inpS, flex:"1 1 160px" }} placeholder="New password (min 6)" value={newPw} onChange={e=>setNewPw(e.target.value)}/>
+        <button disabled={busy || newPw.length < 6} style={btn(M2,WH2)} onClick={()=>run(async()=>{ await api.resetOwnerPassword(store.id, newPw); setNewPw(""); }, "Owner password reset")}>Reset password</button>
+      </div>
+    </div>
   );
 }
 

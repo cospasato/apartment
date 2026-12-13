@@ -232,6 +232,40 @@ module.exports = async function handler(req, res) {
       return res.status(200).json({ success: true });
     }
 
+    // ── SUPER ADMIN: reset the store owner's password ──
+    if (req.method === 'PUT' && action === 'reset_owner_password') {
+      const token = verifyToken(req);
+      if (!token || token.type !== 'super') return res.status(401).json({ error: 'Super admin required' });
+      const { password } = req.body || {};
+      if (!id || !password || String(password).length < 6) return res.status(400).json({ error: 'Store id and a password of at least 6 characters required' });
+      const r = await sql`UPDATE store_owners SET password_hash = ${String(password)} WHERE id = (SELECT owner_id FROM stores WHERE id = ${id}) RETURNING email`;
+      if (!r.length) return res.status(404).json({ error: 'Owner not found' });
+      return res.status(200).json({ success: true, email: r[0].email });
+    }
+
+    // ── SUPER ADMIN: give free days (extends trial or subscription) / set trial end ──
+    if (req.method === 'PUT' && action === 'extend_period') {
+      const token = verifyToken(req);
+      if (!token || token.type !== 'super') return res.status(401).json({ error: 'Super admin required' });
+      const days = Number((req.body || {}).days);
+      if (!id || !days || days < -365 || days > 3650) return res.status(400).json({ error: 'Store id and days required' });
+      const st = await sql`SELECT status, trial_ends FROM stores WHERE id = ${id}`;
+      if (!st.length) return res.status(404).json({ error: 'Store not found' });
+      const sub = await sql`SELECT id FROM subscriptions WHERE store_id = ${id} AND status != 'cancelled' ORDER BY created_at DESC LIMIT 1`;
+      let target;
+      if (sub.length && st[0].status === 'active') {
+        await sql`UPDATE subscriptions SET current_period_end = GREATEST(current_period_end, CURRENT_DATE) + ${days}::int WHERE id = ${sub[0].id}`;
+        target = 'subscription';
+      } else {
+        await sql`UPDATE stores SET trial_ends = GREATEST(trial_ends, CURRENT_DATE) + ${days}::int WHERE id = ${id}`;
+        // an expired-trial store that was auto-suspended comes back to trial when days are granted
+        await sql`UPDATE stores SET status = 'trial' WHERE id = ${id} AND status = 'suspended' AND trial_ends >= CURRENT_DATE`;
+        target = 'trial';
+      }
+      const out = await sql`SELECT status, trial_ends FROM stores WHERE id = ${id}`;
+      return res.status(200).json({ success: true, extended: target, status: out[0].status, trial_ends: out[0].trial_ends });
+    }
+
     // ── SUPER ADMIN or OWNER: Update store ──
     if (req.method === 'PUT') {
       if (!id) return res.status(400).json({ error: 'id required' });
@@ -243,6 +277,17 @@ module.exports = async function handler(req, res) {
 
       const { name, description, city, country, phone, email, website, logo_url,
               featured_image, slug, status, plan_id, notes } = req.body || {};
+
+      // Subdomain: allowed for owner and super admin, cleaned and checked for uniqueness
+      let slugToSet = null;
+      if (slug !== undefined && slug !== null && String(slug).trim() !== '') {
+        slugToSet = String(slug).toLowerCase().replace(/[^a-z0-9-]/g, '').replace(/^-+|-+$/g, '').slice(0, 40);
+        if (slugToSet.length < 3) return res.status(400).json({ error: 'Subdomain must be at least 3 letters or numbers' });
+        if (['www','admin','api','app','mail','bnbmis','ftp','static','cdn'].includes(slugToSet)) return res.status(400).json({ error: 'That subdomain is reserved' });
+        const taken = await sql`SELECT id FROM stores WHERE slug = ${slugToSet} AND id != ${id}`;
+        if (taken.length) return res.status(409).json({ error: 'That subdomain is already used by another store' });
+      }
+      const trialEndsToSet = (token.type === 'super' && req.body && req.body.trial_ends) ? req.body.trial_ends : null;
 
       // Owners can't change status or plan themselves
       const statusToSet = token.type === 'super' ? status : undefined;
@@ -259,7 +304,8 @@ module.exports = async function handler(req, res) {
           website        = COALESCE(${website        ?? null}, website),
           logo_url       = COALESCE(${logo_url       ?? null}, logo_url),
           featured_image = COALESCE(${featured_image ?? null}, featured_image),
-          slug           = COALESCE(${(token.type==="owner"?slug:null) ?? null}, slug),
+          slug           = COALESCE(${slugToSet}, slug),
+          trial_ends     = COALESCE(${trialEndsToSet}, trial_ends),
           status         = COALESCE(${statusToSet    ?? null}, status),
           plan_id        = COALESCE(${planToSet      ?? null}, plan_id),
           notes          = COALESCE(${notes          ?? null}, notes)

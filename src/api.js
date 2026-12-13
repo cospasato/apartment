@@ -73,6 +73,8 @@ export const api = {
   getStoreBySlug:      slug  => get(`/stores?action=by_slug&slug=${slug}`),
   getStores:           ()    => get('/stores'),
   getStore:            id    => get(`/stores?id=${id}`),
+  resetOwnerPassword: (id,password) => put(`/stores?action=reset_owner_password&id=${id}`, { password }),
+  extendStorePeriod:  (id,days)     => put(`/stores?action=extend_period&id=${id}`, { days }),
   updateStore:         (id,d)=> put(`/stores?id=${id}`, d),
   platformStats:       ()    => get('/stores?action=platform_stats'),
   setupCheck:          ()    => get('/stores?action=setup'),
