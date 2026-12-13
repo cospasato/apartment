@@ -560,7 +560,8 @@ export default function App() {
   const [modal, setModal] = useState(null);
   const [custModal, setCustModal] = useState(null);
   const [toast, setToast] = useState(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(() => { try { return !!(localStorage.getItem('bnbmis_owner') || localStorage.getItem('bnbmis_staff')); } catch { return false; } });
+  const [loadErr, setLoadErr] = useState(false);
   const [custBooks, setCustBooks] = useState([]);
   const [custLoading, setCustLoading] = useState(false);
   const [custTab, setCustTab] = useState("bookings");
@@ -845,8 +846,10 @@ export default function App() {
       if (e?.length) setExps(e.map(mapExp));
       if (Array.isArray(s)) setStaff(s.map(mapStaff));
       if (pm?.length) setPayMethods(pm.filter(p=>p.active).map(p=>p.name));
+      setLoadErr(false);
     } catch {
       console.warn("DB not reachable");
+      setLoadErr(true);
     } finally {
       setLoading(false);
     }
@@ -1025,6 +1028,15 @@ export default function App() {
     try { await api.deleteBooking(id); setBooks(p => p.filter(b => b.id !== id)); pop("Booking deleted"); }
     catch (err) { pop(err.message || "Delete failed", "err"); }
   };
+
+  const retryLoad = () => { if (user) loadAll(user, user.storeId); else if (owner) loadAll(null, owner.store?.id); };
+  useEffect(() => {
+    if (!loadErr) return;
+    const t = setInterval(retryLoad, 20000);
+    const on = () => retryLoad();
+    window.addEventListener("online", on);
+    return () => { clearInterval(t); window.removeEventListener("online", on); };
+  }, [loadErr, user, owner]);
 
   const refreshLedger = () => { const sid = storeId || user?.storeId || owner?.store?.id; if (sid) api.getLedger(sid, (user && !["Admin","Manager","Accountant"].includes(user.role)) ? user.locId : null).then(lg => { if (Array.isArray(lg)) setLedger(lg.map(x => ({ ...x, amount: Number(x.amount) }))); }).catch(()=>{}); };
 
@@ -2050,7 +2062,7 @@ export default function App() {
     const content = (
       <>
         {loading && <Spinner/>}
-        {!loading && aTab==="dash"    && <DashTab ledger={ledger} books={books} rooms={rooms} exps={exps} locs={locs} allRooms={rooms} totRev={totRev2} totExp={totExp2} netPro={netPro2} pending={pending2} occPct={occPct2} setATab={setATab} userRole="Admin"/>}
+        {!loading && aTab==="dash"    && <DashTab loadErr={loadErr} onRetry={retryLoad} ledger={ledger} books={books} rooms={rooms} exps={exps} locs={locs} allRooms={rooms} totRev={totRev2} totExp={totExp2} netPro={netPro2} pending={pending2} occPct={occPct2} setATab={setATab} userRole="Admin"/>}
         {!loading && aTab==="books"   && <BooksTab books={books} rooms={rooms} locs={locs} updBook={updBook} recPay={recPay} deleteBooking={deleteBooking} extendBooking={extendBooking} modifyBooking={modifyBooking} onNew={()=>setModal("newBook")} pop={pop} user={ownerUser} payMethods={payMethods} bookedDates={bookedDates} storeName={owner&&owner.store?owner.store.name:""}/>}
         {!loading && aTab==="rooms"   && <RoomsTab rooms={rooms} locs={locs} saveRoom={saveRoom} deleteRoom={deleteRoom} pop={pop} storeSlug={owner?.store?.slug}/>}
         {!loading && aTab==="pays"    && <PaysTab ledger={ledger} books={books} rooms={rooms} recPay={recPay} payMethods={payMethods} setPayMethods={setPayMethods} storeId={sid} userRole="Admin" storeName={owner?.store?.name}/>}
@@ -2150,7 +2162,7 @@ export default function App() {
   const adminContent = (
     <>
       {loading && <Spinner/>}
-      {!loading && aTab==="dash"      && canDash    && <DashTab ledger={ledger} books={books} rooms={rooms} exps={exps} locs={locs} allRooms={rooms} totRev={totRev} totExp={totExp} netPro={netPro} pending={pending} occPct={occPct} setATab={setATab} userRole={user?.role}/>}
+      {!loading && aTab==="dash"      && canDash    && <DashTab loadErr={loadErr} onRetry={retryLoad} ledger={ledger} books={books} rooms={rooms} exps={exps} locs={locs} allRooms={rooms} totRev={totRev} totExp={totExp} netPro={netPro} pending={pending} occPct={occPct} setATab={setATab} userRole={user?.role}/>}
       {!loading && aTab==="books"     && <BooksTab books={books} rooms={rooms} locs={locs} updBook={updBook} recPay={recPay} deleteBooking={canDelete?deleteBooking:null} extendBooking={extendBooking} modifyBooking={modifyBooking} onNew={()=>setModal("newBook")} pop={pop} user={user} payMethods={payMethods} bookedDates={bookedDates} storeName={storeName}/>}
       {!loading && aTab==="rooms"     && <RoomsTab rooms={rooms} locs={locs} saveRoom={saveRoom} deleteRoom={deleteRoom} pop={pop} storeSlug={owner?.store?.slug||(stores.find(s=>s.id===user?.storeId)?.slug)||subdomainSlug}/>}
       {!loading && aTab==="pays"      && <PaysTab ledger={ledger} books={books} rooms={rooms} recPay={recPay} payMethods={payMethods} setPayMethods={setPayMethods} storeId={user?.storeId} storeName={stores.find(s=>s.id===user?.storeId)?.name}/>}
@@ -2276,10 +2288,10 @@ function LoginModal({ loginF, setLoginF, loginErr, doLogin, onClose }) {
   );
 }
 
-function DashTab({ books, rooms, exps, locs, allRooms, totRev, totExp, netPro, pending, occPct, setATab, userRole, ledger=[] }) {
+function DashTab({ loadErr=false, onRetry, books, rooms, exps, locs, allRooms, totRev, totExp, netPro, pending, occPct, setATab, userRole, ledger=[] }) {
   const isReceptDash = userRole === "Receptionist";
   const M2="#6B1B2A",G22="#E8E8E8",WH2="#FFF",GOLD2="#C9A84C";
-  const isNewOwner = locs.length === 0 && userRole === "Admin";
+  const isNewOwner = locs.length === 0 && userRole === "Admin" && !loadErr;
   const [locPeriod, setLocPeriod] = useState("today");
 
   // ── Date helpers ──
@@ -2313,6 +2325,12 @@ function DashTab({ books, rooms, exps, locs, allRooms, totRev, totExp, netPro, p
     <div>
       <h2 style={{ fontFamily: "'Playfair Display',serif", fontSize: 22, margin: "0 0 18px" }}>Dashboard</h2>
       {/* ── SETUP GUIDE: shown to new owners with no locations ── */}
+      {loadErr && (
+        <div style={{ background:"#FFF3E0", border:"1px solid #FFB74D", borderRadius:10, padding:"12px 14px", marginBottom:14, display:"flex", alignItems:"center", justifyContent:"space-between", gap:10, flexWrap:"wrap" }}>
+          <div style={{ fontSize:13, color:"#8D4A00", fontWeight:600 }}>⚠️ Can't reach the server — check your internet connection. Your data is safe; figures shown may be out of date. Retrying automatically…</div>
+          <button onClick={onRetry} style={{ background:"#E65100", color:"#FFF", border:"none", borderRadius:8, padding:"7px 14px", fontSize:12, fontWeight:700, cursor:"pointer" }}>Retry now</button>
+        </div>
+      )}
       {isNewOwner && (
         <div style={{ background:"linear-gradient(135deg,#FFF8F0 0%,#FFF3E0 100%)", border:"2px solid "+GOLD2, borderRadius:16, padding:24, marginBottom:24, position:"relative", overflow:"hidden" }}>
           <div style={{ position:"absolute", right:-20, top:-20, width:120, height:120, borderRadius:"50%", background:"rgba(201,168,76,.1)", pointerEvents:"none" }}/>

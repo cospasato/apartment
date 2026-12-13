@@ -19,8 +19,26 @@ async function req(method, path, body) {
     }
   };
   if (body) opts.body = JSON.stringify(body);
-  const res = await fetch(`${BASE}/api${path}`, opts);
-  const text = await res.text();
+  // Network guard: timeout + one automatic retry for reads, clear error message
+  const attempts = method === 'GET' ? 2 : 1;
+  let res, text, lastErr;
+  for (let i = 0; i < attempts; i++) {
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), 25000) : null;
+    try {
+      res = await fetch(`${BASE}/api${path}`, ctrl ? { ...opts, signal: ctrl.signal } : opts);
+      text = await res.text();
+      if (timer) clearTimeout(timer);
+      lastErr = null;
+      break;
+    } catch (e) {
+      if (timer) clearTimeout(timer);
+      lastErr = new Error('Network problem — please check your internet connection and try again.');
+      lastErr.network = true;
+      if (i < attempts - 1) await new Promise(r => setTimeout(r, 1200));
+    }
+  }
+  if (lastErr) throw lastErr;
   if (!text || text.trim() === '') {
     if (!res.ok) throw new Error(`Request failed (${res.status})`);
     return {};
