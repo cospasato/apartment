@@ -126,6 +126,7 @@ module.exports = async function handler(req, res) {
         LIMIT 1
       `;
       if (!rows.length) return res.status(404).json({ error: 'Store not found' });
+      res.setHeader('Cache-Control', 'public, s-maxage=10, stale-while-revalidate=60');
       return res.status(200).json(rows[0]);
     }
 

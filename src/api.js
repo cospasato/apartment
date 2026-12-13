@@ -104,7 +104,8 @@ export const api = {
   deleteLocation: id       => del(`/locations?id=${id}`),
 
   // ── Rooms ──
-  getRooms:          (sid,lid) => get('/rooms' + (lid ? `?location_id=${lid}` : sid ? `?store_id=${sid}` : '')),
+  getRooms:          (sid,lid,slim) => get('/rooms' + (lid ? `?location_id=${lid}` : sid ? `?store_id=${sid}` : '') + (slim && (lid||sid) ? '&slim=1' : '')),
+  getRoomPhotos:     id        => get('/rooms?action=photos&id=' + id),
   createRoom:        d         => post('/rooms', d),
   updateRoom:        (id,d)    => put(`/rooms?id=${id}`, d),
   deleteRoom:        id        => del(`/rooms?id=${id}`),

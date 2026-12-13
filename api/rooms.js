@@ -12,12 +12,15 @@ module.exports = async function handler(req, res) {
   try {
     // ── PUBLIC: All marketplace rooms (for landing page) ──
     if (req.method === 'GET' && action === 'marketplace_rooms') {
-      // Ensure columns exist (safe to run every time)
-      await sql`ALTER TABLE rooms ADD COLUMN IF NOT EXISTS is_featured BOOLEAN NOT NULL DEFAULT false`.catch(()=>{});
-      await sql`ALTER TABLE rooms ADD COLUMN IF NOT EXISTS description TEXT DEFAULT ''`.catch(()=>{});
+      // Ensure columns exist — only once per server instance (ALTERs on every call are slow)
+      if (!global.__roomsColsOk) {
+        await sql`ALTER TABLE rooms ADD COLUMN IF NOT EXISTS is_featured BOOLEAN NOT NULL DEFAULT false`.catch(()=>{});
+        await sql`ALTER TABLE rooms ADD COLUMN IF NOT EXISTS description TEXT DEFAULT ''`.catch(()=>{});
+        global.__roomsColsOk = true;
+      }
       const rows = await sql`
         SELECT r.id, r.name, r.type, r.beds, r.max_guests, r.price_per_night AS price,
-               r.photos, r.amenities, r.status,
+               r.photos[1:1] AS photos, COALESCE(array_length(r.photos,1),0)::int AS photo_count, r.amenities, r.status,
                COALESCE(r.is_featured, false) AS is_featured,
                COALESCE(r.description, '') AS description,
                l.name AS location_name, l.city AS location_city,
@@ -29,6 +32,7 @@ module.exports = async function handler(req, res) {
           AND (r.status = 'available' OR r.status = 'occupied')
         ORDER BY COALESCE(r.is_featured, false) DESC, r.price_per_night ASC, r.created_at DESC
       `;
+      res.setHeader('Cache-Control', 'public, s-maxage=20, stale-while-revalidate=120');
       return res.status(200).json(rows);
     }
 
@@ -46,6 +50,23 @@ module.exports = async function handler(req, res) {
       `;
       if (!rows.length) return res.status(404).json({ error: 'Room not found' });
       return res.status(200).json(rows[0]);
+    }
+
+    // Full photo list for one room (loaded on demand — photos are large)
+    if (req.method === 'GET' && action === 'photos') {
+      if (!id) return res.status(400).json({ error: 'id required' });
+      const r = await sql`SELECT photos FROM rooms WHERE id = ${id}`;
+      res.setHeader('Cache-Control', 'public, s-maxage=60, stale-while-revalidate=300');
+      return res.status(200).json({ photos: r.length ? (r[0].photos || []) : [] });
+    }
+
+    // Slim list for public pages: first photo only (keeps response small and fast)
+    if (req.method === 'GET' && req.query.slim && (location_id || store_id)) {
+      const rows = location_id
+        ? await sql`SELECT r.id, r.location_id, r.store_id, r.name, r.type, r.beds, r.max_guests, r.price_per_night, r.status, r.amenities, r.video_url, r.created_at, r.photos[1:1] AS photos, COALESCE(array_length(r.photos,1),0)::int AS photo_count FROM rooms r WHERE r.location_id = ${location_id} ORDER BY r.name ASC`
+        : await sql`SELECT r.id, r.location_id, r.store_id, r.name, r.type, r.beds, r.max_guests, r.price_per_night, r.status, r.amenities, r.video_url, r.created_at, r.photos[1:1] AS photos, COALESCE(array_length(r.photos,1),0)::int AS photo_count FROM rooms r WHERE r.store_id = ${store_id} ORDER BY r.location_id, r.name ASC`;
+      res.setHeader('Cache-Control', 'public, s-maxage=10, stale-while-revalidate=60');
+      return res.status(200).json(rows);
     }
 
     if (req.method === 'GET') {

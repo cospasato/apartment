@@ -162,7 +162,7 @@ const mapBook = b => b ? ({
 const mapRoom = r => r ? ({
   id: r.id, locId: r.location_id, storeId: r.store_id, name: r.name, type: r.type,
   beds: r.beds, guests: r.max_guests, price: Number(r.price_per_night),
-  status: r.status, amen: r.amenities || [], photos: r.photos || [], video: r.video_url || "",
+  status: r.status, amen: r.amenities || [], photos: r.photos || [], photoCount: Number(r.photo_count || (r.photos ? r.photos.length : 0)), video: r.video_url || "",
 }) : null;
 
 const mapLoc = l => l ? ({
@@ -492,6 +492,7 @@ export default function App() {
       setMktSelStore(store);
       const hasSession = localStorage.getItem("bnbmis_staff") || localStorage.getItem("bnbmis_owner");
       if (!hasSession) {
+        if (!deepRoomId) setView("store_site");
         loadPublic(store.id).then(() => {
           if (deepRoomId) {
             // Deep link to specific room — open booking directly
@@ -512,8 +513,8 @@ export default function App() {
       const slug = parts[0].toLowerCase();
       setSubdomainSlug(slug);
       api.getStoreBySlug(slug).then(store => {
-        if (store?.id) handleStore(store);
-      }).catch(() => {});
+        if (store?.id) handleStore(store); else setView(v => v === "sub_loading" ? "land" : v);
+      }).catch(() => { setView(v => v === "sub_loading" ? "land" : v); });
     } else if (deepRoomId) {
       // On main domain with ?room= — need to know which store
       // Try to detect from URL path or just open booking
@@ -557,6 +558,7 @@ export default function App() {
       try{var _o=localStorage.getItem("bnbmis_owner");if(_o){var _p=JSON.parse(_o);if(_p&&_p.store&&_p.store.id)return "owner_dash";}}catch(e){}
       if (localStorage.getItem("bnbmis_staff"))   return "admin";
       if (localStorage.getItem("bnbmis_customer"))return "customer";
+      try { var _h = window.location.hostname.split("."); if (_h.length >= 3 && ["www","app","mail","admin"].indexOf(_h[0].toLowerCase()) < 0 && !/\.vercel\.app$/i.test(window.location.hostname)) return "sub_loading"; } catch(e) {}
       return "land";
     } catch { return "land"; }
   });
@@ -566,6 +568,7 @@ export default function App() {
   const [toast, setToast] = useState(null);
   const [loading, setLoading] = useState(() => { try { return !!(localStorage.getItem('bnbmis_owner') || localStorage.getItem('bnbmis_staff')); } catch { return false; } });
   const [loadErr, setLoadErr] = useState(false);
+  const [pubLoading, setPubLoading] = useState(false);
   const [custBooks, setCustBooks] = useState([]);
   const [custLoading, setCustLoading] = useState(false);
   const [custTab, setCustTab] = useState("bookings");
@@ -862,10 +865,11 @@ export default function App() {
   // Load public rooms/locations for booking portal (scoped to selected store if any)
   const loadPublic = useCallback(async (sid) => {
     if (!sid) { setLocs([]); setRooms([]); return; }
+    setPubLoading(true);
     try {
       const [l, r, pm] = await Promise.all([
         api.getLocations(sid),
-        api.getRooms(sid),
+        api.getRooms(sid, null, true),
         api.getPayMethods(sid).catch(()=>[]),
       ]);
       setLocs(l.map(mapLoc));
@@ -873,7 +877,7 @@ export default function App() {
       if (pm?.length) setPayMethods(pm.filter(p=>p.active).map(p=>p.name));
     } catch (err) {
       pop("Could not load locations.", "err");
-    }
+    } finally { setPubLoading(false); }
   }, []);
 
   const loadSuperData = useCallback(async () => {
@@ -1326,6 +1330,14 @@ export default function App() {
   /* ══════════════════════════════════════════════════════
      BNBMIS MARKETPLACE LANDING
   ══════════════════════════════════════════════════════ */
+  if (view === "sub_loading") return (
+    <div style={{ minHeight:"100vh", background:"#6B1B2A", display:"flex", alignItems:"center", justifyContent:"center", flexDirection:"column", gap:14, fontFamily:"'DM Sans',sans-serif" }}>
+      <div style={{ width:56, height:56, border:"4px solid rgba(255,255,255,.25)", borderTopColor:"#C9A84C", borderRadius:"50%", animation:"bnbspin 0.9s linear infinite" }}/>
+      <style>{"@keyframes bnbspin{to{transform:rotate(360deg)}}"}</style>
+      <div style={{ color:"#FFF", fontSize:15, fontWeight:600 }}>Loading…</div>
+    </div>
+  );
+
   if (view === "land") return (
     <div style={{ minHeight:"100vh", background:WH, fontFamily:"'DM Sans',sans-serif" }}>
       
@@ -1500,7 +1512,7 @@ export default function App() {
             // We fetch locations from the store — pick the one matching the room's location
             let locId = "";
             try {
-              const storeRooms = await api.getRooms(rm.store_id);
+              const storeRooms = await api.getRooms(rm.store_id, null, true);
               const match = storeRooms.find(r=>r.id===rm.id);
               locId = match ? (match.location_id||match.locId||"") : "";
             } catch {}
@@ -1561,6 +1573,7 @@ export default function App() {
       rooms={rooms}
       locs={locs}
       payMethods={payMethods}
+      roomsLoading={pubLoading}
       onBook={(roomId)=>{
         if (roomId) {
           const rm = rooms.find(r=>r.id===roomId);
@@ -4485,7 +4498,12 @@ function NewBookModal({ rooms, locs, user, onClose, onSave, payMethods, bookedDa
 function RoomDetailContent({ dr, loc, isYT, ytId, isIG, avail, dateTakenForThisRoom, bD, onSelect, onChangeDates }) {
   const [photoIdx, setPhotoIdx] = useState(0);
   const [showVideo, setShowVideo] = useState(false);
-  const photos = withMock(dr.photos);
+  const [fullPh, setFullPh] = useState(null);
+  useEffect(() => {
+    const n = Number(dr.photoCount || 0);
+    if (n > 1 && (!dr.photos || dr.photos.length < n)) api.getRoomPhotos(dr.id).then(d => { if (d && d.photos && d.photos.length) setFullPh(d.photos); }).catch(() => {});
+  }, [dr.id]);
+  const photos = withMock(fullPh || dr.photos);
 
   return (
     <div>
@@ -8448,7 +8466,7 @@ function MktRoomCard({ rm, onClick }) {
 /* ══════════════════════════════════════════════════════════
    STORE WEBSITE COMPONENT — one-page site for each store
 ══════════════════════════════════════════════════════════ */
-function StoreWebsite({ store, rooms, locs, payMethods, onBook, onContact, pop }) {
+function StoreWebsite({ store, rooms, locs, payMethods, onBook, onContact, pop, roomsLoading }) {
   const [activeSection, setActiveSection] = useState("home");
   const [selLoc, setSelLoc]               = useState(null);
   const [menuOpen, setMenuOpen]           = useState(false);
@@ -8633,7 +8651,7 @@ function StoreWebsite({ store, rooms, locs, payMethods, onBook, onContact, pop }
         )}
 
         {displayRooms.length === 0 ? (
-          <div style={{ textAlign:"center", padding:48, color:G6, fontSize:15 }}>No rooms available at this time.</div>
+          <div style={{ textAlign:"center", padding:48, color:G6, fontSize:15 }}>{roomsLoading ? "Loading rooms…" : "No rooms available at this time."}</div>
         ) : (
           <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fill,minmax(300px,1fr))", gap:24 }}>
             {displayRooms.map(rm => {
@@ -8915,7 +8933,12 @@ function MktRoomPreview({ rm, onClose, onBook }) {
   const M2="#6B1B2A",G22="#E8E8E8",G62="#666",G82="#333",WH2="#FFF",G12="#F5F5F5";
   const GOLD2="#C9A84C",OK2="#2E7D32",BK2="#111",WA2="#B76E00",WAB2="#FFF3E0";
   const [photoIdx, setPhotoIdx] = useState(0);
-  const photos = withMock(rm.photos);
+  const [fullPh, setFullPh] = useState(null);
+  useEffect(() => {
+    const n = Number(rm.photo_count || 0);
+    if (n > 1 && (!rm.photos || rm.photos.length < n)) api.getRoomPhotos(rm.id).then(d => { if (d && d.photos && d.photos.length) setFullPh(d.photos); }).catch(() => {});
+  }, [rm.id]);
+  const photos = withMock(fullPh || rm.photos);
 
   // Close on backdrop click
   const onBackdrop = e => { if(e.target===e.currentTarget) onClose(); };
