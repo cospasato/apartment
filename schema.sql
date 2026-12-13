@@ -273,3 +273,15 @@ ALTER TABLE locations ADD COLUMN IF NOT EXISTS phone TEXT NOT NULL DEFAULT '';
 ALTER TABLE subscription_payments ADD COLUMN IF NOT EXISTS order_tracking_id TEXT;
 ALTER TABLE subscription_payments ADD COLUMN IF NOT EXISTS billing_cycle TEXT NOT NULL DEFAULT 'monthly';
 ALTER TABLE subscription_payments ADD COLUMN IF NOT EXISTS confirmation_code TEXT;
+
+-- ── Payment ledger: income is dated by when money was received ──
+CREATE TABLE IF NOT EXISTS booking_payments (
+  id         TEXT        PRIMARY KEY DEFAULT 'BP' || upper(substr(md5(random()::text), 1, 8)),
+  store_id   TEXT,
+  booking_id TEXT        NOT NULL,
+  amount     BIGINT      NOT NULL,
+  method     TEXT,
+  staff_id   TEXT,
+  paid_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_booking_payments_store ON booking_payments(store_id, paid_at);

@@ -2,6 +2,20 @@
 // Routes: /api/bookings  AND  /api/bookings?resource=reviews
 const { getDb, setCors, dbError } = require('./_db.js');
 
+// Payment ledger: every payment is stored with the date it was actually received
+async function ensureLedger(sql) {
+  await sql`CREATE TABLE IF NOT EXISTS booking_payments (
+    id TEXT PRIMARY KEY DEFAULT 'BP' || upper(substr(md5(random()::text), 1, 8)),
+    store_id TEXT, booking_id TEXT NOT NULL, amount BIGINT NOT NULL,
+    method TEXT, staff_id TEXT, paid_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  )`;
+  await sql`CREATE INDEX IF NOT EXISTS idx_booking_payments_store ON booking_payments(store_id, paid_at)`;
+  // one-time backfill for older bookings that have money paid but no ledger row
+  await sql`INSERT INTO booking_payments (store_id, booking_id, amount, method, paid_at)
+    SELECT b.store_id, b.id, b.paid_amount, b.payment_method, b.created_at FROM bookings b
+    WHERE b.paid_amount > 0 AND NOT EXISTS (SELECT 1 FROM booking_payments p WHERE p.booking_id = b.id)`;
+}
+
 module.exports = async function handler(req, res) {
   setCors(res);
   if (req.method === 'OPTIONS') return res.status(200).end();
@@ -37,6 +51,15 @@ module.exports = async function handler(req, res) {
     }
 
     // ── BOOKINGS ────────────────────────────────────────────
+    if (req.method === 'GET' && req.query.action === 'ledger') {
+      if (!store_id) return res.status(400).json({ error: 'store_id required' });
+      await ensureLedger(sql);
+      const rows = location_id
+        ? await sql`SELECT p.*, b.location_id, b.status AS booking_status, b.guest_name FROM booking_payments p JOIN bookings b ON b.id = p.booking_id WHERE p.store_id=${store_id} AND b.location_id=${location_id} ORDER BY p.paid_at DESC`
+        : await sql`SELECT p.*, b.location_id, b.status AS booking_status, b.guest_name FROM booking_payments p JOIN bookings b ON b.id = p.booking_id WHERE p.store_id=${store_id} ORDER BY p.paid_at DESC`;
+      return res.status(200).json(rows);
+    }
+
     if (req.method === 'GET' && req.query.check_room) {
       const { check_room, ci, co } = req.query;
       const conflicts = await sql`
@@ -100,11 +123,14 @@ module.exports = async function handler(req, res) {
           ${staff_id||null}, ${customer_id||null}
         ) RETURNING *
       `;
+      if (Number(paid_amount) > 0) {
+        try { await ensureLedger(sql); await sql`INSERT INTO booking_payments (store_id, booking_id, amount, method, staff_id) VALUES (${sid||null}, ${rows[0].id}, ${Number(paid_amount)}, ${payment_method||'Cash'}, ${staff_id||null})`; } catch (e) { console.error('ledger', e.message); }
+      }
       return res.status(201).json(rows[0]);
     }
 
     if (req.method === 'PUT' && req.query.action === 'extend') {
-      const { extra_nights, extra_amount, new_checkout } = req.body || {};
+      const { extra_nights, extra_amount, new_checkout, paid_now, payment_method: extPm } = req.body || {};
       if (!id || !extra_nights || !new_checkout) return res.status(400).json({ error: 'id, extra_nights, new_checkout required' });
       const curr = await sql`SELECT * FROM bookings WHERE id = ${id}`;
       if (!curr.length) return res.status(404).json({ error: 'Booking not found' });
@@ -117,6 +143,13 @@ module.exports = async function handler(req, res) {
           total_amount= ${Number(curr[0].total_amount) + Number(extra_amount)}
         WHERE id = ${id} RETURNING *
       `;
+      if (Number(paid_now) > 0) {
+        await ensureLedger(sql);
+        const upd = await sql`UPDATE bookings SET paid_amount=LEAST(total_amount,paid_amount+${Number(paid_now)}) WHERE id=${id} RETURNING *`;
+        const got = Number(upd[0].paid_amount) - Number(rows[0].paid_amount);
+        if (got > 0) await sql`INSERT INTO booking_payments (store_id, booking_id, amount, method) VALUES (${curr[0].store_id||null}, ${id}, ${got}, ${extPm||curr[0].payment_method||'Cash'})`;
+        return res.status(200).json(upd[0]);
+      }
       return res.status(200).json(rows[0]);
     }
 
@@ -141,9 +174,15 @@ module.exports = async function handler(req, res) {
 
       if (add_payment !== undefined) {
         // Record a payment
+        await ensureLedger(sql);
+        const before = await sql`SELECT paid_amount, store_id FROM bookings WHERE id=${id}`;
         rows = pm
           ? await sql`UPDATE bookings SET paid_amount=LEAST(total_amount,paid_amount+${Number(add_payment)}), payment_method=${pm} WHERE id=${id} RETURNING *`
           : await sql`UPDATE bookings SET paid_amount=LEAST(total_amount,paid_amount+${Number(add_payment)}) WHERE id=${id} RETURNING *`;
+        if (rows.length && before.length) {
+          const got = Number(rows[0].paid_amount) - Number(before[0].paid_amount);
+          if (got > 0) await sql`INSERT INTO booking_payments (store_id, booking_id, amount, method) VALUES (${before[0].store_id||null}, ${id}, ${got}, ${pm||rows[0].payment_method||'Cash'})`;
+        }
 
       } else if (status === 'cancelled') {
         rows = await sql`UPDATE bookings SET status='cancelled', total_amount=paid_amount WHERE id=${id} RETURNING *`;

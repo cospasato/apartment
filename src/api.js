@@ -97,6 +97,7 @@ export const api = {
   getBookings:   (sid,lid) => get('/bookings' + (sid&&lid?`?store_id=${sid}&location_id=${lid}`:sid?`?store_id=${sid}`:lid?`?location_id=${lid}`:'')),
   createBooking: d         => post('/bookings', d),
   updateBooking: (id,d)    => put(`/bookings?id=${id}`, d),
+  getLedger:     (sid,lid) => get(`/bookings?action=ledger&store_id=${sid}${lid?'&location_id='+lid:''}`),
   addPayment:    (id,amt,pm)=> put(`/bookings?id=${id}`, { add_payment: amt, payment_method: pm }),
   extendBooking: (id,d)    => put(`/bookings?id=${id}&action=extend`, d),
   deleteBooking: id        => del(`/bookings?id=${id}`),

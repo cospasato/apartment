@@ -137,6 +137,9 @@ const fmtDate = (d) => { if (!d) return "—"; const s = String(d).split("T")[0]
 const sC = s => ({ available: OK, occupied: M, maintenance: WA, confirmed: IN, checkedIn: M, checkedOut: G6, pending: WA, cancelled: ER, active: OK, suspended: WA, terminated: ER, trial: IN }[s] || G6);
 const sB = s => ({ available: OKB, occupied: MF, maintenance: WAB, confirmed: INB, checkedIn: MF, checkedOut: G1, pending: WAB, cancelled: ERB, active: OKB, suspended: WAB, terminated: ERB, trial: INB }[s] || G1);
 
+/* local calendar day (YYYY-MM-DD) of a timestamp — used to date payments by when they were received */
+const dayOf = iso => { const d = new Date(iso); return isNaN(d) ? "" : d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0"); };
+
 /* map DB snake_case → app camelCase */
 const mapBook = b => b ? ({
   id: b.id, roomId: b.room_id, locId: b.location_id, storeId: b.store_id,
@@ -540,6 +543,7 @@ export default function App() {
   const [books, setBooks] = useState([]);
   const [exps, setExps]   = useState([]);
   const [staff, setStaff] = useState([]);
+  const [ledger, setLedger] = useState([]);
   const [payMethods, setPayMethods] = useState(["Cash","M-Pesa","Tigo Pesa","Airtel Money","Halopesa","Bank Transfer","Card"]);
   const [user, setUser]       = useState(() => { try { const s = localStorage.getItem("bnbmis_staff"); return s ? JSON.parse(s) : null; } catch { return null; } });
   const [customer, setCustomer] = useState(() => { try { const s = localStorage.getItem("bnbmis_customer"); return s ? JSON.parse(s) : null; } catch { return null; } });
@@ -825,19 +829,21 @@ export default function App() {
       const isReceptRole = u?.role === "Receptionist";
       const locFilter = (isAdminRole || isReceptRole) ? null : u?.locId;
       const bookLocFilter = isAdminRole ? null : u?.locId; // bookings still filtered for non-admin non-recept
-      const [l, r, b, e, s, pm] = await Promise.all([
+      const [l, r, b, e, s, pm, lg] = await Promise.all([
         api.getLocations(storeIdToUse),
         api.getRooms(storeIdToUse, locFilter),         // Receptionist gets ALL rooms
         api.getBookings(storeIdToUse, bookLocFilter),  // Bookings filtered by location for non-admin
         api.getExpenses(storeIdToUse, bookLocFilter),
-        (u?.role === "Admin" || u?.role === "Manager") ? api.getStaff(storeIdToUse) : Promise.resolve([]),
+        (!u || u?.role === "Admin" || u?.role === "Manager") ? api.getStaff(storeIdToUse).catch(()=>null) : Promise.resolve(null),
         api.getPayMethods(storeIdToUse).catch(()=>[]),
+        api.getLedger(storeIdToUse, bookLocFilter).catch(()=>null),
       ]);
+      if (Array.isArray(lg)) setLedger(lg.map(x => ({ ...x, amount: Number(x.amount) })));
       if (l?.length) setLocs(l.map(mapLoc));
       if (r?.length) setRooms(r.map(mapRoom));
       if (b?.length) setBooks(b.map(mapBook));
       if (e?.length) setExps(e.map(mapExp));
-      if (s?.length) setStaff(s.map(mapStaff));
+      if (Array.isArray(s)) setStaff(s.map(mapStaff));
       if (pm?.length) setPayMethods(pm.filter(p=>p.active).map(p=>p.name));
     } catch {
       console.warn("DB not reachable");
@@ -1020,10 +1026,13 @@ export default function App() {
     catch (err) { pop(err.message || "Delete failed", "err"); }
   };
 
-  const extendBooking = async (id, extraNights, extraAmount, newCheckout) => {
+  const refreshLedger = () => { const sid = storeId || user?.storeId || owner?.store?.id; if (sid) api.getLedger(sid, (user && !["Admin","Manager","Accountant"].includes(user.role)) ? user.locId : null).then(lg => { if (Array.isArray(lg)) setLedger(lg.map(x => ({ ...x, amount: Number(x.amount) }))); }).catch(()=>{}); };
+
+  const extendBooking = async (id, extraNights, extraAmount, newCheckout, paidNow, method) => {
     try {
-      const updated = await api.extendBooking(id, { extra_nights: extraNights, extra_amount: extraAmount, new_checkout: newCheckout });
+      const updated = await api.extendBooking(id, { extra_nights: extraNights, extra_amount: extraAmount, new_checkout: newCheckout, paid_now: Number(paidNow)||0, payment_method: method });
       setBooks(p => p.map(b => b.id === id ? mapBook(updated) : b));
+      refreshLedger();
       pop(`Stay extended by ${extraNights} night${extraNights > 1 ? "s" : ""} — new checkout: ${newCheckout}`);
     } catch (err) { pop(err.message || "Extension failed", "err"); }
   };
@@ -1053,6 +1062,7 @@ export default function App() {
     try {
       const updated = await api.addPayment(id, Number(amount), method);
       setBooks(p => p.map(b => b.id === id ? mapBook(updated) : b));
+      refreshLedger();
       pop("Payment recorded");
     } catch (err) { pop(err.message || "Operation failed", "err"); }
   };
@@ -1177,6 +1187,7 @@ export default function App() {
         payment_method: form.method, notes: form.notes, staff_id: user?.id,
       });
       setBooks(p => [...p, mapBook(created)]);
+      refreshLedger();
       setModal(null);
       sendBookingNotif(mapBook(created));
       pop("Booking created: " + created.id);
@@ -2039,10 +2050,10 @@ export default function App() {
     const content = (
       <>
         {loading && <Spinner/>}
-        {!loading && aTab==="dash"    && <DashTab books={books} rooms={rooms} exps={exps} locs={locs} allRooms={rooms} totRev={totRev2} totExp={totExp2} netPro={netPro2} pending={pending2} occPct={occPct2} setATab={setATab} userRole="Admin"/>}
+        {!loading && aTab==="dash"    && <DashTab ledger={ledger} books={books} rooms={rooms} exps={exps} locs={locs} allRooms={rooms} totRev={totRev2} totExp={totExp2} netPro={netPro2} pending={pending2} occPct={occPct2} setATab={setATab} userRole="Admin"/>}
         {!loading && aTab==="books"   && <BooksTab books={books} rooms={rooms} locs={locs} updBook={updBook} recPay={recPay} deleteBooking={deleteBooking} extendBooking={extendBooking} modifyBooking={modifyBooking} onNew={()=>setModal("newBook")} pop={pop} user={ownerUser} payMethods={payMethods} bookedDates={bookedDates} storeName={owner&&owner.store?owner.store.name:""}/>}
         {!loading && aTab==="rooms"   && <RoomsTab rooms={rooms} locs={locs} saveRoom={saveRoom} deleteRoom={deleteRoom} pop={pop} storeSlug={owner?.store?.slug}/>}
-        {!loading && aTab==="pays"    && <PaysTab books={books} rooms={rooms} recPay={recPay} payMethods={payMethods} setPayMethods={setPayMethods} storeId={sid} userRole="Admin" storeName={owner?.store?.name}/>}
+        {!loading && aTab==="pays"    && <PaysTab ledger={ledger} books={books} rooms={rooms} recPay={recPay} payMethods={payMethods} setPayMethods={setPayMethods} storeId={sid} userRole="Admin" storeName={owner?.store?.name}/>}
         {!loading && aTab==="exps"    && <ExpsTab exps={exps} locs={locs} user={ownerUser} saveExp={saveExp} pop={pop}/>}
         {!loading && aTab==="reports" && <ReportsTab books={books} exps={exps} rooms={rooms} locs={locs} allRooms={rooms} user={ownerUser} storeId={sid} api={api}/>}
         {!loading && aTab==="locs"      && <LocsTab locs={locs} saveLoc={saveLoc} deleteLoc={deleteLoc} rooms={rooms} books={books} pop={pop}/>}
@@ -2139,10 +2150,10 @@ export default function App() {
   const adminContent = (
     <>
       {loading && <Spinner/>}
-      {!loading && aTab==="dash"      && canDash    && <DashTab books={books} rooms={rooms} exps={exps} locs={locs} allRooms={rooms} totRev={totRev} totExp={totExp} netPro={netPro} pending={pending} occPct={occPct} setATab={setATab} userRole={user?.role}/>}
+      {!loading && aTab==="dash"      && canDash    && <DashTab ledger={ledger} books={books} rooms={rooms} exps={exps} locs={locs} allRooms={rooms} totRev={totRev} totExp={totExp} netPro={netPro} pending={pending} occPct={occPct} setATab={setATab} userRole={user?.role}/>}
       {!loading && aTab==="books"     && <BooksTab books={books} rooms={rooms} locs={locs} updBook={updBook} recPay={recPay} deleteBooking={canDelete?deleteBooking:null} extendBooking={extendBooking} modifyBooking={modifyBooking} onNew={()=>setModal("newBook")} pop={pop} user={user} payMethods={payMethods} bookedDates={bookedDates} storeName={storeName}/>}
       {!loading && aTab==="rooms"     && <RoomsTab rooms={rooms} locs={locs} saveRoom={saveRoom} deleteRoom={deleteRoom} pop={pop} storeSlug={owner?.store?.slug||(stores.find(s=>s.id===user?.storeId)?.slug)||subdomainSlug}/>}
-      {!loading && aTab==="pays"      && <PaysTab books={books} rooms={rooms} recPay={recPay} payMethods={payMethods} setPayMethods={setPayMethods} storeId={user?.storeId} storeName={stores.find(s=>s.id===user?.storeId)?.name}/>}
+      {!loading && aTab==="pays"      && <PaysTab ledger={ledger} books={books} rooms={rooms} recPay={recPay} payMethods={payMethods} setPayMethods={setPayMethods} storeId={user?.storeId} storeName={stores.find(s=>s.id===user?.storeId)?.name}/>}
       {!loading && aTab==="exps"      && <ExpsTab exps={exps} locs={locs} user={user} saveExp={saveExp} pop={pop}/>}
       {!loading && aTab==="reports"   && canReports && <ReportsTab books={books} exps={exps} rooms={rooms} locs={locs} allRooms={rooms} user={user} storeId={user?.storeId} api={api}/>}
       {!loading && aTab==="locs"      && canLocs    && <LocsTab locs={locs} saveLoc={saveLoc} deleteLoc={deleteLoc} rooms={rooms} books={books} pop={pop}/>}
@@ -2265,7 +2276,7 @@ function LoginModal({ loginF, setLoginF, loginErr, doLogin, onClose }) {
   );
 }
 
-function DashTab({ books, rooms, exps, locs, allRooms, totRev, totExp, netPro, pending, occPct, setATab, userRole }) {
+function DashTab({ books, rooms, exps, locs, allRooms, totRev, totExp, netPro, pending, occPct, setATab, userRole, ledger=[] }) {
   const isReceptDash = userRole === "Receptionist";
   const M2="#6B1B2A",G22="#E8E8E8",WH2="#FFF",GOLD2="#C9A84C";
   const isNewOwner = locs.length === 0 && userRole === "Admin";
@@ -2278,7 +2289,9 @@ function DashTab({ books, rooms, exps, locs, allRooms, totRev, totExp, netPro, p
 
   // ── TODAY stats ──
   const todayBooks   = books.filter(b => b.created && b.created.split("T")[0] === today && b.status !== "cancelled");
-  const todayIncome  = todayBooks.reduce((s,b) => s + (b.paid||0), 0);
+  const useLedger    = ledger.length > 0;
+  const ledToday     = ledger.filter(p => dayOf(p.paid_at) === dayOf(new Date()) && p.booking_status !== "cancelled");
+  const todayIncome  = useLedger ? ledToday.reduce((s,p) => s + p.amount, 0) : todayBooks.reduce((s,b) => s + (b.paid||0), 0);
   const todayExps    = exps.filter(e => e.date && e.date.split("T")[0] === today);
   const todayExpAmt  = todayExps.reduce((s,e) => s + (e.amt||0), 0);
   const todayNet     = todayIncome - todayExpAmt;
@@ -2344,7 +2357,7 @@ function DashTab({ books, rooms, exps, locs, allRooms, totRev, totExp, netPro, p
             <div style={{ background:WH2, borderRadius:12, padding:"14px 16px", border:"1px solid #E8E8E8", borderLeft:"4px solid #2E7D32" }}>
               <div style={{ fontSize:11, color:"#666", fontWeight:700, textTransform:"uppercase", letterSpacing:".06em", marginBottom:4 }}>Today's Income</div>
               <div style={{ fontSize:20, fontWeight:700, color:"#2E7D32", fontFamily:"'Playfair Display',serif" }}>{fmt(todayIncome)}</div>
-              <div style={{ fontSize:11, color:"#999", marginTop:3 }}>{todayBooks.length} booking{todayBooks.length!==1?"s":""}</div>
+              <div style={{ fontSize:11, color:"#999", marginTop:3 }}>{useLedger ? ledToday.length + " payment" + (ledToday.length!==1?"s":"") : todayBooks.length + " booking" + (todayBooks.length!==1?"s":"")}</div>
             </div>
             {/* Today expenses */}
             <div style={{ background:WH2, borderRadius:12, padding:"14px 16px", border:"1px solid #E8E8E8", borderLeft:"4px solid #C62828" }}>
@@ -2368,37 +2381,33 @@ function DashTab({ books, rooms, exps, locs, allRooms, totRev, totExp, netPro, p
         </div>
       )}
 
-      {/* ── THIS MONTH ── */}
-      {!isReceptDash && (
-        <div style={{ marginBottom:20 }}>
-          <div style={{ display:"flex", alignItems:"center", gap:10, marginBottom:10 }}>
-            <div style={{ fontFamily:"'Playfair Display',serif", fontSize:15, fontWeight:700, color:M2 }}>📆 {monthName}</div>
-            <div style={{ fontSize:12, color:"#888", background:"#F5F5F5", borderRadius:99, padding:"2px 10px" }}>This Month</div>
-          </div>
-          <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fill,minmax(160px,1fr))", gap:10 }}>
-            <div style={{ background:WH2, borderRadius:12, padding:"14px 16px", border:"1px solid #E8E8E8", borderLeft:"4px solid #2E7D32" }}>
-              <div style={{ fontSize:11, color:"#666", fontWeight:700, textTransform:"uppercase", letterSpacing:".06em", marginBottom:4 }}>Monthly Income</div>
-              <div style={{ fontSize:20, fontWeight:700, color:"#2E7D32", fontFamily:"'Playfair Display',serif" }}>{fmt(monthIncome)}</div>
-              <div style={{ fontSize:11, color:"#999", marginTop:3 }}>{monthBookCnt} booking{monthBookCnt!==1?"s":""}</div>
+      {/* ── TODAY BY PAYMENT METHOD ── */}
+      {!isReceptDash && (function() {
+        var byM = {};
+        if (useLedger) { ledToday.forEach(function(p) { var k = p.method || "Other"; byM[k] = byM[k] || { amt:0, n:0 }; byM[k].amt += p.amount; byM[k].n += 1; }); }
+        else { todayBooks.forEach(function(bk) { if (!(bk.paid > 0)) return; var k = bk.method || "Other"; byM[k] = byM[k] || { amt:0, n:0 }; byM[k].amt += bk.paid; byM[k].n += 1; }); }
+        var list = Object.keys(byM).map(function(k) { return { name:k, amt:byM[k].amt, n:byM[k].n }; }).sort(function(x,y) { return y.amt - x.amt; });
+        return (
+          <div style={{ marginBottom:20 }}>
+            <div style={{ display:"flex", alignItems:"center", gap:10, marginBottom:10 }}>
+              <div style={{ fontFamily:"'Playfair Display',serif", fontSize:15, fontWeight:700, color:M2 }}>💳 Payment Methods</div>
+              <div style={{ fontSize:12, color:"#888", background:"#F5F5F5", borderRadius:99, padding:"2px 10px" }}>Today</div>
             </div>
-            <div style={{ background:WH2, borderRadius:12, padding:"14px 16px", border:"1px solid #E8E8E8", borderLeft:"4px solid #C62828" }}>
-              <div style={{ fontSize:11, color:"#666", fontWeight:700, textTransform:"uppercase", letterSpacing:".06em", marginBottom:4 }}>Monthly Expenses</div>
-              <div style={{ fontSize:20, fontWeight:700, color:"#C62828", fontFamily:"'Playfair Display',serif" }}>{fmt(monthExpAmt)}</div>
-              <div style={{ fontSize:11, color:"#999", marginTop:3 }}>{monthExps.length} expense{monthExps.length!==1?"s":""}</div>
-            </div>
-            <div style={{ background:WH2, borderRadius:12, padding:"14px 16px", border:"1px solid #E8E8E8", borderLeft:"4px solid "+(monthNet>=0?"#1565C0":"#B76E00") }}>
-              <div style={{ fontSize:11, color:"#666", fontWeight:700, textTransform:"uppercase", letterSpacing:".06em", marginBottom:4 }}>Monthly Net</div>
-              <div style={{ fontSize:20, fontWeight:700, color:monthNet>=0?"#1565C0":"#B76E00", fontFamily:"'Playfair Display',serif" }}>{fmt(monthNet)}</div>
-              <div style={{ fontSize:11, color:"#999", marginTop:3 }}>{monthNet>=0?"Profit":"Loss"} this month</div>
-            </div>
-            <div style={{ background:WH2, borderRadius:12, padding:"14px 16px", border:"1px solid #E8E8E8", borderLeft:"4px solid #B76E00" }}>
-              <div style={{ fontSize:11, color:"#666", fontWeight:700, textTransform:"uppercase", letterSpacing:".06em", marginBottom:4 }}>Unpaid Balance</div>
-              <div style={{ fontSize:20, fontWeight:700, color:"#B76E00", fontFamily:"'Playfair Display',serif" }}>{fmt(monthPending)}</div>
-              <div style={{ fontSize:11, color:"#999", marginTop:3 }}>Outstanding this month</div>
+            <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fill,minmax(160px,1fr))", gap:10 }}>
+              {list.map(function(m) {
+                return (
+                  <div key={m.name} style={{ background:WH2, borderRadius:12, padding:"14px 16px", border:"1px solid #E8E8E8", borderLeft:"4px solid #2E7D32" }}>
+                    <div style={{ fontSize:11, color:"#666", fontWeight:700, textTransform:"uppercase", letterSpacing:".06em", marginBottom:4 }}>{m.name}</div>
+                    <div style={{ fontSize:20, fontWeight:700, color:"#2E7D32", fontFamily:"'Playfair Display',serif" }}>{fmt(m.amt)}</div>
+                    <div style={{ fontSize:11, color:"#999", marginTop:3 }}>{m.n} payment{m.n!==1?"s":""}</div>
+                  </div>
+                );
+              })}
+              {!list.length && <div style={{ color:"#999", fontSize:13, padding:"8px 2px" }}>No payments received today yet.</div>}
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Receptionist sees minimal KPIs only */}
       {isReceptDash ? (
@@ -2473,34 +2482,8 @@ function DashTab({ books, rooms, exps, locs, allRooms, totRev, totExp, netPro, p
         </Card>
       </div>
 
-      <Card style={{ marginBottom: 18 }}>
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 14 }}>
-          <SecTitle>Recent Bookings</SecTitle>
-          <button onClick={() => setATab("books")} style={{ background: "none", border: "none", color: M, fontSize: 13, cursor: "pointer", fontWeight: 700 }}>View all →</button>
-        </div>
-        {isReceptDash ? (
-          <Tbl hdr={["Guest", "Phone", "Room", "Check-in", "Check-out", "Status", "Actions"]}
-            rows={books.sort((a,b)=>new Date(b.created||0)-new Date(a.created||0)).slice(0,10).map(b => {
-              const rm = allRooms.find(r => r.id === b.roomId);
-              return [
-                <span style={{fontWeight:700}}>{b.gName}</span>,
-                b.gPhone ? <a href={`tel:${b.gPhone}`} style={{color:OK,fontWeight:700,textDecoration:"none"}}>📞 {b.gPhone}</a> : "—",
-                rm ? (rm.name.length>16?rm.name.slice(0,14)+"…":rm.name) : "—",
-                b.ci, b.co,
-                <Badge s={b.status}/>,
-                <button onClick={()=>setATab("books")} style={{padding:"3px 8px",fontSize:11,borderRadius:6,background:INB,color:IN,border:"none",cursor:"pointer",fontWeight:700}}>Open</button>
-              ];
-            })} />
-        ) : (
-          <Tbl hdr={["Guest", "Room", "Check-in", "Check-out", "Amount", "Status"]}
-            rows={books.sort((a,b)=>new Date(b.created||0)-new Date(a.created||0)).slice(0,8).map(b => {
-              const rm = allRooms.find(r => r.id === b.roomId);
-              return [b.gName, rm?.name || "-", b.ci, b.co, fmt(b.total), <Badge s={b.status} />];
-            })} />
-        )}
-      </Card>
       {isReceptDash ? null : (
-        <div>
+        <div style={{ marginBottom:18 }}>
           <div style={{ display:"flex", alignItems:"center", gap:10, marginBottom:12 }}>
             <span style={{ fontFamily:"'Playfair Display',serif", fontSize:15, fontWeight:700, color:M2 }}>📍 By Location</span>
             <div style={{ display:"flex", borderRadius:8, overflow:"hidden", border:"1px solid "+G22 }}>
@@ -2525,6 +2508,9 @@ function DashTab({ books, rooms, exps, locs, allRooms, totRev, totExp, netPro, p
                 ? allLB.filter(function(b) { return b.created && b.created.slice(0,7) === curMonth; })
                 : allLB;
               var lrev = lb.filter(function(b){ return b.status !== "cancelled"; }).reduce(function(s,b) { return s + (b.paid||0); }, 0);
+              if (useLedger && locPeriod !== "all") {
+                lrev = ledger.filter(function(p) { return p.location_id === loc.id && p.booking_status !== "cancelled" && (locPeriod === "today" ? dayOf(p.paid_at) === dayOf(new Date()) : dayOf(p.paid_at).slice(0,7) === curMonth); }).reduce(function(s,p) { return s + p.amount; }, 0);
+              }
               var allLE = exps.filter(function(e) { return e.locId === loc.id; });
               var le = locPeriod === "today"
                 ? allLE.filter(function(e) { return e.date && e.date.split("T")[0] === today; })
@@ -2553,6 +2539,32 @@ function DashTab({ books, rooms, exps, locs, allRooms, totRev, totExp, netPro, p
           </div>
         </div>
       )}
+      <Card style={{ marginBottom: 18 }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 14 }}>
+          <SecTitle>Recent Bookings</SecTitle>
+          <button onClick={() => setATab("books")} style={{ background: "none", border: "none", color: M, fontSize: 13, cursor: "pointer", fontWeight: 700 }}>View all →</button>
+        </div>
+        {isReceptDash ? (
+          <Tbl hdr={["Guest", "Phone", "Room", "Check-in", "Check-out", "Status", "Actions"]}
+            rows={books.sort((a,b)=>new Date(b.created||0)-new Date(a.created||0)).slice(0,10).map(b => {
+              const rm = allRooms.find(r => r.id === b.roomId);
+              return [
+                <span style={{fontWeight:700}}>{b.gName}</span>,
+                b.gPhone ? <a href={`tel:${b.gPhone}`} style={{color:OK,fontWeight:700,textDecoration:"none"}}>📞 {b.gPhone}</a> : "—",
+                rm ? (rm.name.length>16?rm.name.slice(0,14)+"…":rm.name) : "—",
+                b.ci, b.co,
+                <Badge s={b.status}/>,
+                <button onClick={()=>setATab("books")} style={{padding:"3px 8px",fontSize:11,borderRadius:6,background:INB,color:IN,border:"none",cursor:"pointer",fontWeight:700}}>Open</button>
+              ];
+            })} />
+        ) : (
+          <Tbl hdr={["Guest", "Room", "Check-in", "Check-out", "Amount", "Status"]}
+            rows={books.sort((a,b)=>new Date(b.created||0)-new Date(a.created||0)).slice(0,8).map(b => {
+              const rm = allRooms.find(r => r.id === b.roomId);
+              return [b.gName, rm?.name || "-", b.ci, b.co, fmt(b.total), <Badge s={b.status} />];
+            })} />
+        )}
+      </Card>
     </div>
   );
 }
@@ -2651,6 +2663,7 @@ function BooksTab({ books, rooms, locs, updBook, recPay, deleteBooking, extendBo
   const [coModal, setCoModal] = useState(null); // booking id
   // extend form
   const [extNights, setExtNights] = useState(1);
+  const [extPaid, setExtPaid] = useState("");
 
   const todayDate = td();
 
@@ -2687,8 +2700,8 @@ function BooksTab({ books, rooms, locs, updBook, recPay, deleteBooking, extendBo
 
   const doExtend = () => {
     if (!coBook || extNights < 1) return;
-    extendBooking(coBook.id, extNights, extExtra, newCheckout);
-    setCoModal(null); setExtNights(1);
+    extendBooking(coBook.id, extNights, extExtra, newCheckout, Number(extPaid)||0, coBook.method);
+    setCoModal(null); setExtNights(1); setExtPaid("");
   };
 
   const doCheckout = () => {
@@ -2873,6 +2886,11 @@ function BooksTab({ books, rooms, locs, updBook, recPay, deleteBooking, extendBo
                     <span style={{ fontWeight: 700, color: M }}>{v}</span>
                   </div>
                 ))}
+              </div>
+              <div>
+                <label style={{ display:"block", fontSize:11, fontWeight:700, color:G6, marginBottom:4, textTransform:"uppercase" }}>Paid now (optional) — recorded as today's income</label>
+                <input type="number" min={0} value={extPaid} onChange={e => setExtPaid(e.target.value)} placeholder="0"
+                  style={{ width:"100%", padding:"9px 12px", border:"1px solid #E8E8E8", borderRadius:8, fontSize:14, boxSizing:"border-box" }}/>
               </div>
               <Btn onClick={doExtend} style={{ width: "100%", justifyContent: "center", marginTop: "auto" }}>
                 Extend by {extNights} Night{extNights > 1 ? "s" : ""}
@@ -3221,7 +3239,7 @@ function RoomsTab({ rooms, locs, saveRoom, deleteRoom, pop, storeSlug }) {
 
 /* ─── PAYMENTS TAB ───────────────────────────────────────── */
 /* ─── PAYMENTS TAB ───────────────────────────────────────── */
-function PaysTab({ books, rooms, recPay, payMethods, setPayMethods, storeId, userRole, storeName }) {
+function PaysTab({ books, rooms, recPay, payMethods, setPayMethods, storeId, userRole, storeName, ledger=[] }) {
   const hideFinance = !["Admin","Manager","Accountant"].includes(userRole);
   const [sel, setSel]       = useState(null);
   const [amt, setAmt]       = useState("");
@@ -3242,9 +3260,12 @@ function PaysTab({ books, rooms, recPay, payMethods, setPayMethods, storeId, use
 
   // ── Daily payment stats ──
   const todayPaidBooks = books.filter(b=>b.created&&b.created.split("T")[0]===today2&&b.status!=="cancelled");
-  const todayCollected = todayPaidBooks.reduce((s,b)=>s+(b.paid||0),0);
-  const todayOutstanding = todayPaidBooks.reduce((s,b)=>s+((b.total||0)-(b.paid||0)),0);
-  const todayTransactions= todayPaidBooks.length;
+  const ledToday2 = ledger.filter(p=>dayOf(p.paid_at)===dayOf(new Date())&&p.booking_status!=="cancelled");
+  const ledUse = ledger.length>0;
+  const todayCollected = ledUse ? ledToday2.reduce((s,p)=>s+p.amount,0) : todayPaidBooks.reduce((s,b)=>s+(b.paid||0),0);
+  const paidTodayIds = ledUse ? Array.from(new Set(ledToday2.map(p=>p.booking_id))) : [];
+  const todayOutstanding = ledUse ? books.filter(b=>paidTodayIds.indexOf(b.id)>=0).reduce((s,b)=>s+((b.total||0)-(b.paid||0)),0) : todayPaidBooks.reduce((s,b)=>s+((b.total||0)-(b.paid||0)),0);
+  const todayTransactions= ledUse ? ledToday2.length : todayPaidBooks.length;
 
   // ── Monthly payment stats ──
   const monthPaidBooks  = books.filter(b=>b.created&&b.created.slice(0,7)===curMonth2&&b.status!=="cancelled");
